@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../api/background_remover.dart';
 import '../api/entitlements.dart';
 import '../api/project_store.dart';
 import '../api/template_store.dart';
@@ -66,6 +67,10 @@ class TemplateScreen extends StatefulWidget {
   /// default (a real pro user always arrives with the initialized instance).
   final EntitlementsService? entitlements;
 
+  /// Cuts photos out of their background. Null = the real on-device one, owned
+  /// (and disposed) by the editor; tests hand in a fake.
+  final BackgroundRemover? backgroundRemover;
+
   /// Where [id] loads from; the preview hands over its own (shared cache).
   /// Null = a fresh default store.
   final TemplateStore? store;
@@ -78,6 +83,7 @@ class TemplateScreen extends StatefulWidget {
     this.projects,
     this.fontResolver = googleFontsResolver,
     this.entitlements,
+    this.backgroundRemover,
     this.store,
   }) : assert(
          (id != null ? 1 : 0) +
@@ -117,6 +123,11 @@ class _TemplateScreenState extends State<TemplateScreen>
   // initialized instance threaded in from the gallery/preview/projects flows.
   late final EntitlementsService _entitlements =
       widget.entitlements ?? EntitlementsService();
+  late final BackgroundRemover _backgroundRemover =
+      widget.backgroundRemover ?? BackgroundRemover();
+
+  /// Photo slots whose background is being removed right now.
+  final Set<String> _cuttingOut = {};
   // ONE RepaintBoundary over the whole continuous canvas. The export rasters it
   // once and slices per slide (capturePngSlices), so the seams line up by
   // construction — this replaced a key per panel, where each slide was an
@@ -1060,6 +1071,8 @@ class _TemplateScreenState extends State<TemplateScreen>
         // keeps any file the content still points at.
         final image = _content.imageFor(l.slotId);
         if (image != null) next = next.withImage(token, image);
+        final cutout = _content.cutouts[l.slotId];
+        if (cutout != null) next = next.withCutout(token, cutout);
         next = _copyTransforms(next, l.slotId, token, nudge);
       case StickerLayer l:
         final token = _uniqueToken('sticker');
@@ -1205,11 +1218,15 @@ class _TemplateScreenState extends State<TemplateScreen>
     if (store != null && projectId != null) {
       unawaited(
         store.cleanupImages(projectId, {
-          for (final image in _content.images.values)
+          for (final image in [
+            ..._content.images.values,
+            ..._content.cutouts.values,
+          ])
             if (imageFileName(image) != null) imageFileName(image)!,
         }),
       );
     }
+    if (widget.backgroundRemover == null) _backgroundRemover.dispose();
     _zoom.dispose();
     super.dispose();
   }
@@ -1247,21 +1264,98 @@ class _TemplateScreenState extends State<TemplateScreen>
     _edit(_content.withImage(slotId, image));
   }
 
-  /// Turns picked photo bytes into the ImageProvider the content stores.
+  /// Cuts the subject out of the photo in [slotId] (Pro). The original stays in
+  /// the content, so [SlotContent.withoutCutout] can always bring it back.
+  ///
+  /// The editor stays usable meanwhile. If by the end the user has moved on —
+  /// left, selected something else, or changed the photo — the result is
+  /// dropped silently.
+  Future<void> _removeBackground(String slotId) async {
+    if (!_entitlements.isPro.value) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PaywallScreen(entitlements: _entitlements),
+        ),
+      );
+      // A purchase drops the button's PRO mark.
+      if (mounted) setState(() {});
+      return;
+    }
+    final photo = _content.imageFor(slotId);
+    if (photo == null || _cuttingOut.contains(slotId)) return;
+    bool stillWanted() =>
+        mounted &&
+        _selectedSlot == slotId &&
+        _content.imageFor(slotId) == photo;
+
+    setState(() => _cuttingOut.add(slotId));
+    try {
+      final bytes = await _photoBytes(photo);
+      final result = bytes == null
+          ? const CutoutResult(CutoutOutcome.failed)
+          : await _backgroundRemover.removeBackground(bytes);
+      if (!mounted || !stillWanted()) return;
+      switch (result.outcome) {
+        case CutoutOutcome.ok:
+          final cutout = await _persistImage(
+            result.png!,
+            prefix: 'cut',
+            extension: 'png',
+          );
+          if (stillWanted()) _edit(_content.withCutout(slotId, cutout));
+        case CutoutOutcome.noSubject:
+          showLayerMessage(context, "Couldn't find a subject in this photo.");
+        case CutoutOutcome.modelUnavailable:
+          showLayerMessage(
+            context,
+            'Getting background removal ready. Try again in a moment.',
+          );
+        case CutoutOutcome.failed:
+          showLayerMessage(
+            context,
+            "Couldn't remove the background. Try again.",
+          );
+      }
+    } finally {
+      _cuttingOut.remove(slotId);
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// The encoded bytes behind a slot's photo, or null when unreadable.
+  Future<Uint8List?> _photoBytes(ImageProvider photo) async {
+    try {
+      return switch (photo) {
+        FileImage(:final file) => await file.readAsBytes(),
+        MemoryImage(:final bytes) => bytes,
+        _ => null,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Turns photo bytes (picked, or a cutout) into the ImageProvider the content
+  /// stores.
   /// With a project store the photo becomes a project file and rides in the
   /// content as a FileImage (a MemoryImage can't be saved, and its bytes
   /// wouldn't survive a restart anyway). The name is unique per pick:
   /// Flutter's ImageCache keys FileImage by path, and undo snapshots keep
   /// referencing the previous photo's file. Without a store (tests) the
   /// session-only MemoryImage path remains.
-  Future<ImageProvider> _persistImage(Uint8List bytes) async {
+  Future<ImageProvider> _persistImage(
+    Uint8List bytes, {
+    String prefix = 'img',
+    String extension = 'jpg',
+  }) async {
     final store = widget.projects;
     if (store != null) {
       try {
         return FileImage(
           await store.saveImage(
             _projectId ??= _newProjectId(),
-            'img_${DateTime.now().millisecondsSinceEpoch}_${_imageSeq++}.jpg',
+            '${prefix}_${DateTime.now().millisecondsSinceEpoch}'
+            '_${_imageSeq++}.$extension',
             bytes,
           ),
         );
@@ -2297,7 +2391,8 @@ class _TemplateScreenState extends State<TemplateScreen>
     final imageLayer = _selectedImageLayer();
     if (imageLayer != null) {
       final number = fillNumbers(_doc)[imageLayer.slotId];
-      final photo = _content.imageFor(imageLayer.slotId);
+      final photo = _content.displayImageFor(imageLayer.slotId);
+      final hasCutout = _content.cutouts.containsKey(imageLayer.slotId);
       return ContextBarShell(
         key: ValueKey('bar-photo-${imageLayer.slotId}'),
         title: number == null ? 'Photo' : 'Photo · Slot $number',
@@ -2305,7 +2400,7 @@ class _TemplateScreenState extends State<TemplateScreen>
         onDelete: () => _deleteSelected(imageLayer.slotId),
         onDone: _closeContextBar,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2326,12 +2421,37 @@ class _TemplateScreenState extends State<TemplateScreen>
                     SecondaryButton(
                       label: 'Replace photo',
                       icon: Symbols.photo_library,
-                      height: 48,
+                      height: AppSpace.minTarget,
                       onPressed: () => _pickImage(imageLayer.slotId),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
+                    if (hasCutout) ...[
+                      SecondaryButton(
+                        label: 'Restore original',
+                        icon: Symbols.history,
+                        height: AppSpace.minTarget,
+                        onPressed: () =>
+                            _edit(_content.withoutCutout(imageLayer.slotId)),
+                      ),
+                      const SizedBox(height: 8),
+                    ] else if (photo != null) ...[
+                      SecondaryButton(
+                        label: 'Remove background',
+                        icon: Symbols.background_replace,
+                        mark: _entitlements.isPro.value
+                            ? null
+                            : const ProMark(),
+                        busy: _cuttingOut.contains(imageLayer.slotId),
+                        height: AppSpace.minTarget,
+                        onPressed: () => _removeBackground(imageLayer.slotId),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Text(
                       'Drag to move · pinch to resize · twist to rotate',
+                      // The strip has a fixed height; two lines is what fits.
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: AppType.sans(12.5, color: context.colors.inkSoft),
                     ),
                   ],

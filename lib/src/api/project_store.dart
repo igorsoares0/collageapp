@@ -371,12 +371,27 @@ class ProjectStore {
 String? imageFileName(ImageProvider image) =>
     image is FileImage ? image.file.uri.pathSegments.last : null;
 
+Map<String, dynamic> _encodeImages(Map<String, ImageProvider> images) => {
+  for (final e in images.entries)
+    if (imageFileName(e.value) != null) e.key: imageFileName(e.value),
+};
+
+/// An image whose file vanished is left out: a photo degrades to an empty slot
+/// (with its pick icon) and a cutout to its original photo, instead of a decode
+/// error blowing up the canvas.
+Map<String, ImageProvider> _decodeImages(
+  Map<String, dynamic> json,
+  Directory imagesDir,
+) => {
+  for (final e in json.entries)
+    if (File('${imagesDir.path}/${e.value}').existsSync())
+      e.key: FileImage(File('${imagesDir.path}/${e.value}')),
+};
+
 Map<String, dynamic> _encodeContent(SlotContent c) => {
   'texts': c.texts,
-  'images': {
-    for (final e in c.images.entries)
-      if (imageFileName(e.value) != null) e.key: imageFileName(e.value),
-  },
+  'images': _encodeImages(c.images),
+  'cutouts': _encodeImages(c.cutouts),
   'offsets': {
     for (final e in c.offsets.entries) e.key: [e.value.dx, e.value.dy],
   },
@@ -408,13 +423,8 @@ SlotContent _decodeContent(Map<String, dynamic> json, Directory imagesDir) {
       json[key] as Map<String, dynamic>? ?? const {};
   return SlotContent(
     texts: section('texts').cast<String, String>(),
-    images: {
-      // A photo whose file vanished degrades to an empty slot (with its pick
-      // icon) instead of a decode error blowing up the canvas.
-      for (final e in section('images').entries)
-        if (File('${imagesDir.path}/${e.value}').existsSync())
-          e.key: FileImage(File('${imagesDir.path}/${e.value}')),
-    },
+    images: _decodeImages(section('images'), imagesDir),
+    cutouts: _decodeImages(section('cutouts'), imagesDir),
     offsets: {
       for (final e in section('offsets').entries)
         e.key: Offset(

@@ -69,3 +69,9 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Background removal (BackgroundRemover.kt). Unbundled: the model comes
+    // from Google Play services, so this adds ~200 KB to the app.
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+}
