@@ -2369,7 +2369,7 @@ class _ImageSlot extends StatelessWidget {
   /// wins; the designer's sample photo fills in only where the canvas opted in.
   Widget _photo(double w, double h, VoidCallback? pick) {
     final image =
-        content.imageFor(layer.slotId) ??
+        content.displayImageFor(layer.slotId) ??
         (showTemplatePhotos
             ? resolvePhoto(layer.imageAssetId, assetCatalog)
             : null);
@@ -2509,7 +2509,7 @@ class _GridSlotState extends State<_GridSlot> {
                     // The user's photo wins; the designer's sample only fills
                     // in where the canvas opted in (the preview).
                     image:
-                        content.imageFor(cell.slotId) ??
+                        content.displayImageFor(cell.slotId) ??
                         (widget.showTemplatePhotos
                             ? resolvePhoto(
                                 cell.imageAssetId,

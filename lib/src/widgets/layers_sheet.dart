@@ -265,7 +265,7 @@ class _LayerThumb extends StatelessWidget {
     Widget inner;
     switch (layer) {
       case ImageLayer l:
-        final image = content.imageFor(l.slotId);
+        final image = content.displayImageFor(l.slotId);
         inner = image != null
             ? Image(image: image, fit: BoxFit.cover)
             : Icon(Symbols.image, size: 20, color: context.colors.inkSoft);

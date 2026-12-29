@@ -142,6 +142,12 @@ class PrimaryButton extends StatelessWidget {
 class SecondaryButton extends StatelessWidget {
   final String label;
   final IconData? icon;
+
+  /// Sits right before the icon ("PRO" on a paid action).
+  final Widget? mark;
+
+  /// Swaps the icon for a progress ring and disables the button.
+  final bool busy;
   final VoidCallback? onPressed;
   final double height;
 
@@ -149,12 +155,15 @@ class SecondaryButton extends StatelessWidget {
     super.key,
     required this.label,
     this.icon,
+    this.mark,
+    this.busy = false,
     required this.onPressed,
     this.height = 54,
   });
 
   @override
   Widget build(BuildContext context) {
+    final onPressed = busy ? null : this.onPressed;
     return SizedBox(
       height: height,
       width: double.infinity,
@@ -173,6 +182,8 @@ class SecondaryButton extends StatelessWidget {
         child: _ButtonRow(
           label: Text(label),
           icon: icon,
+          mark: mark,
+          busy: busy,
           centered: icon == null,
         ),
       ),
@@ -223,17 +234,45 @@ WidgetStateProperty<Color?> _pressOverlay(Color tone) =>
 class _ButtonRow extends StatelessWidget {
   final Widget label;
   final IconData? icon;
+  final Widget? mark;
+  final bool busy;
   final bool centered;
 
-  const _ButtonRow({required this.label, this.icon, this.centered = false});
+  const _ButtonRow({
+    required this.label,
+    this.icon,
+    this.mark,
+    this.busy = false,
+    this.centered = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     if (centered) return Center(child: label);
     return Row(
       children: [
-        Expanded(child: label),
-        if (icon != null) Icon(icon, size: 20, weight: 300),
+        // A marked label shares its row with one thing more; on a 360dp phone it
+        // shrinks a hair rather than breaking onto a second line.
+        Expanded(
+          child: mark == null
+              ? label
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: label,
+                ),
+        ),
+        if (mark != null) ...[mark!, const SizedBox(width: 10)],
+        if (busy)
+          SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.5,
+              color: context.colors.inkSoft,
+            ),
+          )
+        else if (icon != null)
+          Icon(icon, size: 20, weight: 300),
       ],
     );
   }

@@ -18,9 +18,13 @@ import java.io.IOException
  */
 class MainActivity : FlutterActivity() {
     private val channelName = "studio.collage.collageapp/gallery"
+    private var backgroundRemover: BackgroundRemover? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val remover = BackgroundRemover(this).also { backgroundRemover = it }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BackgroundRemover.CHANNEL)
+            .setMethodCallHandler(remover)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -49,6 +53,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BackgroundRemover.CHANNEL)
+            .setMethodCallHandler(null)
+        backgroundRemover?.shutdown()
+        backgroundRemover = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun saveImage(bytes: ByteArray, name: String, dateTakenMillis: Long?) {

@@ -59,6 +59,10 @@ class GridOverride {
 class SlotContent {
   final Map<String, String> texts;
   final Map<String, ImageProvider> images;
+
+  /// Background-removed versions of [images], keyed by slot id. The original
+  /// always stays in [images]; what paints is [displayImageFor].
+  final Map<String, ImageProvider> cutouts;
   final Map<String, Offset> offsets;
   final Map<String, double> scales;
 
@@ -114,6 +118,7 @@ class SlotContent {
   const SlotContent({
     this.texts = const {},
     this.images = const {},
+    this.cutouts = const {},
     this.offsets = const {},
     this.scales = const {},
     this.stretchX = const {},
@@ -132,7 +137,15 @@ class SlotContent {
   });
 
   String? textFor(String slotId) => texts[slotId];
+
+  /// The user's ORIGINAL photo in [slotId] — also the "is it filled?" check.
+  /// To paint the slot, use [displayImageFor].
   ImageProvider? imageFor(String slotId) => images[slotId];
+
+  /// What [slotId] shows: the cutout when the background was removed, else the
+  /// original photo.
+  ImageProvider? displayImageFor(String slotId) =>
+      cutouts[slotId] ?? images[slotId];
   Offset offsetFor(String slotId) => offsets[slotId] ?? Offset.zero;
   double scaleFor(String slotId) => scales[slotId] ?? 1.0;
   double stretchXFor(String slotId) => stretchX[slotId] ?? 1.0;
@@ -209,8 +222,23 @@ class SlotContent {
   SlotContent withText(String slotId, String value) =>
       _copy(texts: {...texts, slotId: value});
 
-  SlotContent withImage(String slotId, ImageProvider value) =>
-      _copy(images: {...images, slotId: value});
+  /// Puts a photo in [slotId], dropping the previous photo's cutout.
+  SlotContent withImage(String slotId, ImageProvider value) => _copy(
+    images: {...images, slotId: value},
+    cutouts: _cutoutsWithout(slotId),
+  );
+
+  SlotContent withCutout(String slotId, ImageProvider value) =>
+      _copy(cutouts: {...cutouts, slotId: value});
+
+  /// Back to the original photo.
+  SlotContent withoutCutout(String slotId) =>
+      _copy(cutouts: _cutoutsWithout(slotId));
+
+  Map<String, ImageProvider> _cutoutsWithout(String slotId) => {
+    for (final e in cutouts.entries)
+      if (e.key != slotId) e.key: e.value,
+  };
 
   SlotContent withOffset(String slotId, Offset value) =>
       _copy(offsets: {...offsets, slotId: value});
@@ -342,6 +370,7 @@ class SlotContent {
   SlotContent withoutPanelScopedOverrides() => SlotContent(
     texts: texts,
     images: images,
+    cutouts: cutouts,
     offsets: offsets,
     scales: scales,
     stretchX: stretchX,
@@ -360,6 +389,7 @@ class SlotContent {
   SlotContent _copy({
     Map<String, String>? texts,
     Map<String, ImageProvider>? images,
+    Map<String, ImageProvider>? cutouts,
     Map<String, Offset>? offsets,
     Map<String, double>? scales,
     Map<String, double>? stretchX,
@@ -378,6 +408,7 @@ class SlotContent {
   }) => SlotContent(
     texts: texts ?? this.texts,
     images: images ?? this.images,
+    cutouts: cutouts ?? this.cutouts,
     offsets: offsets ?? this.offsets,
     scales: scales ?? this.scales,
     stretchX: stretchX ?? this.stretchX,
