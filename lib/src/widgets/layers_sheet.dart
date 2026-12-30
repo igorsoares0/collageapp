@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../model/asset_record.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../rendering/adjusted.dart';
 import '../theme.dart';
 import 'layer_ui.dart';
 
@@ -267,7 +268,10 @@ class _LayerThumb extends StatelessWidget {
       case ImageLayer l:
         final image = content.displayImageFor(l.slotId);
         inner = image != null
-            ? Image(image: image, fit: BoxFit.cover)
+            ? Adjusted(
+                adjust: content.adjustFor(l.slotId),
+                child: Image(image: image, fit: BoxFit.cover),
+              )
             : Icon(Symbols.image, size: 20, color: context.colors.inkSoft);
       case StickerLayer l:
         ImageProvider? art;

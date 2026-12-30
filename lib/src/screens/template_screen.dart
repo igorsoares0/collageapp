@@ -15,6 +15,7 @@ import '../api/project_store.dart';
 import '../api/template_store.dart';
 import '../api/video_service.dart';
 import '../model/asset_record.dart';
+import '../model/color_adjust.dart';
 import '../model/migrate_v4.dart';
 import '../model/photo_slots.dart';
 import '../model/slide_aware.dart';
@@ -23,6 +24,7 @@ import '../model/slot_content.dart';
 import '../model/template.dart';
 import '../model/video_clip.dart';
 import '../model/video_slides.dart';
+import '../rendering/adjusted.dart';
 import '../rendering/export.dart';
 import '../rendering/snap.dart';
 import '../rendering/template_canvas.dart';
@@ -31,6 +33,7 @@ import '../theme.dart';
 import 'export_screen.dart';
 import 'paywall_screen.dart';
 import 'trim_screen.dart';
+import '../widgets/adjust_panel.dart';
 import '../widgets/clip_player.dart';
 import '../widgets/editor_toolbar.dart';
 import '../widgets/grid_style_bar.dart';
@@ -192,6 +195,11 @@ class _TemplateScreenState extends State<TemplateScreen>
   bool _backgroundMode = false;
   bool _exporting = false;
 
+  /// The Adjust panel's slot and what its controls say, while it is open. Only
+  /// painted ([_shownContent]): it reaches [_content], as one undo step, when
+  /// the panel closes.
+  ({String slotId, ColorAdjust draft})? _adjusting;
+
   // The first-open panel was skipped ("Skip — edit text first").
   bool _firstOpenSkipped = false;
 
@@ -351,6 +359,30 @@ class _TemplateScreenState extends State<TemplateScreen>
   void _editDoc(Document next, {String? coalesce}) {
     _record(coalesce);
     setState(() => _document = next);
+  }
+
+  /// [_content] as the canvas shows it: with the look being tried out.
+  SlotContent get _shownContent => switch (_adjusting) {
+    null => _content,
+    (:final slotId, :final draft) => _content.withAdjust(slotId, draft),
+  };
+
+  void _setAdjust(ColorAdjust draft) {
+    final adjusting = _adjusting;
+    // The panel still takes touches while it fades out.
+    if (adjusting == null) return;
+    setState(() => _adjusting = (slotId: adjusting.slotId, draft: draft));
+  }
+
+  /// Closes the Adjust panel. Only Cancel drops the look ([keep] false);
+  /// moving on in any other way — Done, another element, Export — keeps it.
+  void _closeAdjust({required bool keep}) {
+    final adjusting = _adjusting;
+    if (adjusting == null) return;
+    final next = _shownContent;
+    final before = _content.adjustFor(adjusting.slotId);
+    setState(() => _adjusting = null);
+    if (keep && next.adjustFor(adjusting.slotId) != before) _edit(next);
   }
 
   void _undoEdit() {
@@ -928,6 +960,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     _record();
     setState(() {
       _document = removeSlide(_doc, index);
+      _content = _content.keepingAdjusts(_doc.slotIds);
       _lastTouchedSlide = index.clamp(0, _doc.slideCount - 1);
       _selectedSlot = null;
       _editingSlot = null;
@@ -984,9 +1017,11 @@ class _TemplateScreenState extends State<TemplateScreen>
     _record();
     setState(() {
       _document = removeLayer(_doc, layer.id);
+      _content = _content.keepingAdjusts(_doc.slotIds);
       if (_selectionKeys(layer).contains(_selectedSlot)) {
         _selectedSlot = null;
         _editingSlot = null;
+        _adjusting = null;
       }
     });
   }
@@ -1104,6 +1139,8 @@ class _TemplateScreenState extends State<TemplateScreen>
         if (cutout != null) next = next.withCutout(token, cutout);
         final video = _content.videoFor(l.slotId);
         if (video != null) next = next.withVideo(token, video, image!);
+        final adjust = _content.adjustFor(l.slotId);
+        if (adjust != null) next = next.withAdjust(token, adjust);
         next = _copyTransforms(next, l.slotId, token, nudge);
       case StickerLayer l:
         final token = _uniqueToken('sticker');
@@ -1243,6 +1280,14 @@ class _TemplateScreenState extends State<TemplateScreen>
     // Leaving the editor: flush unsaved content, then drop photo files only
     // the (now dead) undo history still referenced. Both are queued on the
     // store, so the cleanup runs strictly after the final save.
+    if (_adjusting case (:final slotId, draft: _)) {
+      // Left with the Adjust panel open: what was on screen is what stays.
+      final shown = _shownContent;
+      if (shown.adjustFor(slotId) != _content.adjustFor(slotId)) {
+        _content = shown;
+        _dirty = true;
+      }
+    }
     _saveProject();
     final store = widget.projects;
     final projectId = _projectId;
@@ -1441,8 +1486,12 @@ class _TemplateScreenState extends State<TemplateScreen>
     setState(() => _previewAudible = false);
     final range = await Navigator.of(context).push<TrimRange>(
       MaterialPageRoute(
-        builder: (_) =>
-            TrimScreen(clip: clip, videoService: _video, poster: still),
+        builder: (_) => TrimScreen(
+          clip: clip,
+          videoService: _video,
+          poster: still,
+          adjust: _content.adjustFor(slotId),
+        ),
       ),
     );
     if (range == null ||
@@ -1607,6 +1656,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     final isText = _allLayers.any((l) => l is TextLayer && l.slotId == slotId);
     final wasSelected = _selectedSlot == slotId;
     if (!wasSelected) {
+      _closeAdjust(keep: true);
       _previewAudible = false;
       // Same tick the snap/rotation locks use — selection is a physical event.
       HapticFeedback.selectionClick();
@@ -1656,6 +1706,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// slot's photo icon. Also selects the slot so its handles are ready when
   /// the user returns from the picker.
   void _onPickImage(String slotId) {
+    if (slotId != _selectedSlot) _closeAdjust(keep: true);
     setState(() {
       _selectedSlot = slotId;
       _editingSlot = null;
@@ -1778,6 +1829,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// editor's cursor) live inside the boundary and would end up in the PNG.
   Future<void> _openExport() async {
     if (_exporting) return;
+    _closeAdjust(keep: true);
     final videos = placedVideos(_doc, _content);
     if (videos.any((v) => v.crossesCut)) {
       showLayerMessage(
@@ -1893,6 +1945,10 @@ class _TemplateScreenState extends State<TemplateScreen>
           slide: v.slide,
           clip: v.clip,
           placement: placements[i],
+          colorMatrix: switch (_content.adjustFor(v.layer.slotId)) {
+            null => null,
+            final adjust => Float64List.fromList(adjust.toMatrix()),
+          },
           width: white[i].width,
           height: white[i].height,
           white: white[i].rgba,
@@ -1900,6 +1956,73 @@ class _TemplateScreenState extends State<TemplateScreen>
         ),
     ];
   }
+
+  /// The first row of a filled slot's bar, photo or video.
+  Widget _replaceAndAdjust(String slotId) {
+    final adjust = _content.adjustFor(slotId);
+    return Row(
+      children: [
+        Expanded(
+          child: SecondaryButton(
+            label: 'Replace',
+            icon: Symbols.animated_images,
+            busy: _addingVideo,
+            dense: true,
+            height: AppSpace.minTarget,
+            onPressed: () => _pickMedia(slotId),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SecondaryButton(
+            label: 'Adjust',
+            icon: Symbols.tune,
+            // The slot has a look of its own already.
+            mark: adjust == null
+                ? null
+                : Semantics(
+                    label: 'On',
+                    child: Container(
+                      key: const ValueKey('adjust-active'),
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: context.colors.rouge,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+            dense: true,
+            height: AppSpace.minTarget,
+            onPressed: () => setState(() {
+              _previewAudible = false;
+              _adjusting = (
+                slotId: slotId,
+                draft: adjust ?? const ColorAdjust(),
+              );
+            }),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _adjustPanel(String slotId, ColorAdjust draft) => AdjustPanel(
+    key: ValueKey('bar-adjust-$slotId'),
+    image: _content.displayImageFor(slotId)!,
+    value: draft,
+    isPro: _entitlements.isPro.value,
+    onChanged: _setAdjust,
+    onPreset: (preset) {
+      if ((preset?.premium ?? false) && !_entitlements.isPro.value) {
+        _requirePro();
+        return;
+      }
+      _setAdjust(draft.withPreset(preset?.id));
+    },
+    onCancel: () => _closeAdjust(keep: false),
+    onDone: () => _closeAdjust(keep: true),
+  );
 
   /// The contextual bar of a slot holding a video: what it is, playing, plus
   /// replace, trim and sound. Same height as the photo's.
@@ -1925,6 +2048,7 @@ class _TemplateScreenState extends State<TemplateScreen>
                 endMs: video.trimEndMs,
                 audible: _previewAudible && !video.muted,
                 still: _content.imageFor(slotId),
+                adjust: _content.adjustFor(slotId),
               ),
             ),
             const SizedBox(width: 14),
@@ -1932,13 +2056,7 @@ class _TemplateScreenState extends State<TemplateScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SecondaryButton(
-                    label: 'Replace',
-                    icon: Symbols.animated_images,
-                    busy: _addingVideo,
-                    height: AppSpace.minTarget,
-                    onPressed: () => _pickMedia(slotId),
-                  ),
+                  _replaceAndAdjust(slotId),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -2039,12 +2157,16 @@ class _TemplateScreenState extends State<TemplateScreen>
                   IconButton(
                     icon: const Icon(Symbols.undo),
                     tooltip: 'Undo',
-                    onPressed: _undoStack.isEmpty ? null : () => _undoEdit(),
+                    onPressed: _undoStack.isEmpty || _adjusting != null
+                        ? null
+                        : () => _undoEdit(),
                   ),
                   IconButton(
                     icon: const Icon(Symbols.redo),
                     tooltip: 'Redo',
-                    onPressed: _redoStack.isEmpty ? null : () => _redoEdit(),
+                    onPressed: _redoStack.isEmpty || _adjusting != null
+                        ? null
+                        : () => _redoEdit(),
                   ),
                   // Export is the flow's finish line — a labeled button, not
                   // one more icon.
@@ -2365,7 +2487,7 @@ class _TemplateScreenState extends State<TemplateScreen>
                         child: CanvasView(
                           exportKey: _canvasKey,
                           document: _doc,
-                          content: _content,
+                          content: _shownContent,
                           fontResolver: widget.fontResolver,
                           assetCatalog: _catalog,
                           // The editor is the only place the cut lines show.
@@ -2380,10 +2502,13 @@ class _TemplateScreenState extends State<TemplateScreen>
                           onSlotTap: (slotId) => _handleSlotTap(slotId),
                           onPickImage: (slotId) => _onPickImage(slotId),
                           onSlotDelete: (slotId) => _deleteSelected(slotId),
-                          onCanvasTap: () => setState(() {
-                            _selectedSlot = null;
-                            _editingSlot = null;
-                          }),
+                          onCanvasTap: () {
+                            _closeAdjust(keep: true);
+                            setState(() {
+                              _selectedSlot = null;
+                              _editingSlot = null;
+                            });
+                          },
                           onTextChanged: (slotId, value) => _edit(
                             _content.withText(slotId, value),
                             coalesce: 'text:$slotId',
@@ -2772,6 +2897,12 @@ class _TemplateScreenState extends State<TemplateScreen>
     }
     final imageLayer = _selectedImageLayer();
     if (imageLayer != null) {
+      if (_adjusting case (
+        :final slotId,
+        :final draft,
+      ) when slotId == imageLayer.slotId) {
+        return _adjustPanel(slotId, draft);
+      }
       final number = fillNumbers(_doc)[imageLayer.slotId];
       final video = _content.videoFor(imageLayer.slotId);
       if (video != null) return _videoBar(imageLayer.slotId, video, number);
@@ -2795,20 +2926,26 @@ class _TemplateScreenState extends State<TemplateScreen>
                 color: context.colors.paperDeep,
                 child: photo == null
                     ? null
-                    : Image(image: photo, fit: BoxFit.cover),
+                    : Adjusted(
+                        adjust: _content.adjustFor(imageLayer.slotId),
+                        child: Image(image: photo, fit: BoxFit.cover),
+                      ),
               ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SecondaryButton(
-                      label: photo == null ? 'Add photo or video' : 'Replace',
-                      icon: Symbols.animated_images,
-                      busy: _addingVideo,
-                      height: AppSpace.minTarget,
-                      onPressed: () => _pickMedia(imageLayer.slotId),
-                    ),
+                    if (photo == null)
+                      SecondaryButton(
+                        label: 'Add photo or video',
+                        icon: Symbols.animated_images,
+                        busy: _addingVideo,
+                        height: AppSpace.minTarget,
+                        onPressed: () => _pickMedia(imageLayer.slotId),
+                      )
+                    else
+                      _replaceAndAdjust(imageLayer.slotId),
                     const SizedBox(height: 8),
                     if (hasCutout) ...[
                       SecondaryButton(

@@ -274,22 +274,26 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    SlideExportJob job({bool muted = false, bool hasAudio = true}) =>
-        SlideExportJob(
-          id: 'j',
-          clip: clipOf(
-            '/v/a.mp4',
-            trimStartMs: 5000,
-            trimEndMs: 12000,
-            muted: muted,
-            hasAudio: hasAudio,
-          ),
-          overlayPng: png(),
-          width: 1080,
-          height: 1350,
-          box: const Size(200, 100),
-          matrix: Float64List.fromList([1, 0, 0, 0, 1, 0, 0, 0, 1]),
-        );
+    SlideExportJob job({
+      bool muted = false,
+      bool hasAudio = true,
+      Float64List? colors,
+    }) => SlideExportJob(
+      colorMatrix: colors,
+      id: 'j',
+      clip: clipOf(
+        '/v/a.mp4',
+        trimStartMs: 5000,
+        trimEndMs: 12000,
+        muted: muted,
+        hasAudio: hasAudio,
+      ),
+      overlayPng: png(),
+      width: 1080,
+      height: 1350,
+      box: const Size(200, 100),
+      matrix: Float64List.fromList([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    );
 
     test('reads what the platform says about a file', () async {
       MethodCall? seen;
@@ -322,6 +326,10 @@ void main() {
       expect(sent.first['trimStartMs'], 5000);
       expect(sent.first['trimEndMs'], 12000);
       expect(sent.map((s) => s['removeAudio']), [false, true, true]);
+      expect(sent.first['colorMatrix'], isNull);
+      final colors = Float64List(20)..[0] = .5;
+      await VideoService().exportSlide(job(colors: colors));
+      expect(sent.last['colorMatrix'], colors);
     });
 
     test('a failure is a null, never a throw', () async {

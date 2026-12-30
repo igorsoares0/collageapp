@@ -6,6 +6,7 @@ import '../model/asset_record.dart';
 import '../model/template.dart';
 import '../rendering/frame_assets.dart';
 import '../theme.dart';
+import 'layer_ui.dart';
 
 /// A grid layout the user can insert from scratch. Mirrors the classic preset
 /// catalog of the web editor (lib/template/factory.ts): fraction tracks start
@@ -447,25 +448,6 @@ Future<AssetChoice?> showAssetPickerSheet(
   );
 }
 
-/// The rouge "PRO" mark on a paid-only asset tile — rouge is the app's
-/// reserved premium signal (see theme.dart); a word reads clearer than a
-/// padlock at this size.
-class _LockBadge extends StatelessWidget {
-  const _LockBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      color: context.colors.paper,
-      child: Text(
-        'PRO',
-        style: AppType.eyebrow(size: 11, color: context.colors.rouge),
-      ),
-    );
-  }
-}
-
 class _AssetSection extends StatelessWidget {
   final String title;
   final List<AssetChoice> assets;
@@ -520,7 +502,7 @@ class _AssetSection extends StatelessWidget {
                             const Positioned(
                               right: 2,
                               top: 2,
-                              child: _LockBadge(),
+                              child: ProBadge(),
                             ),
                         ],
                       ),

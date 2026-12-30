@@ -455,6 +455,25 @@ class ProMark extends StatelessWidget {
   }
 }
 
+/// The rouge "PRO" mark on a paid-only tile (asset, filter) — rouge is the
+/// app's reserved premium signal (see theme.dart); a word reads clearer than a
+/// padlock at this size.
+class ProBadge extends StatelessWidget {
+  const ProBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      color: context.colors.paper,
+      child: Text(
+        'PRO',
+        style: AppType.eyebrow(size: 11, color: context.colors.rouge),
+      ),
+    );
+  }
+}
+
 /// A 1px hairline, ink or rule.
 class Hairline extends StatelessWidget {
   /// Defaults to the edition's rule.

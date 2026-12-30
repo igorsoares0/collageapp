@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../model/color_adjust.dart';
 import '../model/migrate_v4.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
@@ -427,11 +428,21 @@ Map<String, VideoClip> _decodeVideos(
       ),
 };
 
+/// One left with nothing to do (its preset is gone) is no adjustment at all.
+Map<String, ColorAdjust> _decodeAdjusts(Map<String, dynamic> json) {
+  final adjusts = {
+    for (final e in json.entries)
+      e.key: ColorAdjust.fromJson(e.value as Map<String, dynamic>),
+  };
+  return adjusts..removeWhere((_, adjust) => adjust.isIdentity);
+}
+
 Map<String, dynamic> _encodeContent(SlotContent c) => {
   'texts': c.texts,
   'images': _encodeImages(c.images),
   'cutouts': _encodeImages(c.cutouts),
   'videos': {for (final e in c.videos.entries) e.key: e.value.toJson()},
+  'adjusts': {for (final e in c.adjusts.entries) e.key: e.value.toJson()},
   'offsets': {
     for (final e in c.offsets.entries) e.key: [e.value.dx, e.value.dy],
   },
@@ -467,6 +478,7 @@ SlotContent _decodeContent(Map<String, dynamic> json, Directory imagesDir) {
     images: images,
     cutouts: _decodeImages(section('cutouts'), imagesDir),
     videos: _decodeVideos(section('videos'), images, imagesDir),
+    adjusts: _decodeAdjusts(section('adjusts')),
     offsets: {
       for (final e in section('offsets').entries)
         e.key: Offset(

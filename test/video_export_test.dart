@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:collageapp/src/model/color_adjust.dart';
 import 'package:collageapp/src/model/slot_content.dart';
 import 'package:collageapp/src/model/template.dart';
 import 'package:collageapp/src/rendering/export.dart';
@@ -218,6 +219,33 @@ void main() {
       expect(at(200, 250)[3], closeTo(128, 2));
       expect(at(200, 250)[0], closeTo(128, 2));
       expect(at(200, 250)[2], 0);
+    });
+
+    testWidgets('a filter on the video never reaches it', (tester) async {
+      Future<Uint8List> overlay(SlotContent content) async {
+        final stage = Stage(tester, videoDocument(extra: [band()]), content);
+        return matteOverlay(
+          (await stage.pixels(0, const VideoMatte(color: white))).rgba,
+          (await stage.pixels(0, const VideoMatte(color: black))).rgba,
+        );
+      }
+
+      final plain = await overlay(placed());
+      final filtered = await overlay(
+        placed().withAdjust(
+          'slot_1',
+          const ColorAdjust(
+            preset: 'noir',
+            brightness: -1,
+            contrast: -1,
+            warmth: 1,
+            fade: 1,
+          ),
+        ),
+      );
+      expect(filtered, plain);
+      // The hole is still a whole one.
+      expect(filtered.sublist((180 * 400 + 200) * 4).take(4), [0, 0, 0, 0]);
     });
 
     testWidgets('a transparent background exports over black, not half-gone', (

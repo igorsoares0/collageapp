@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.opengl.GLES20
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -13,10 +14,15 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.GlProgram
+import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.GlEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.transformer.Composition
@@ -253,7 +259,8 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
             .setEffects(
                 Effects(
                     emptyList(),
-                    listOf<Effect>(
+                    listOfNotNull<Effect>(
+                        call.argument<DoubleArray>("colorMatrix")?.let(::ColorMatrixEffect),
                         SlotPlacement(
                             boxWidth = float("boxWidth"),
                             boxHeight = float("boxHeight"),
@@ -394,4 +401,94 @@ private class SlotPlacement(
     }
 
     override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+}
+
+/**
+ * The slot's filter and adjustments: the 4×5 matrix Flutter paints the photo
+ * with (rows R, G, B, A; fifth column in 0..255 units), on the video.
+ *
+ * It must do Flutter's arithmetic on what Flutter has: gamma-encoded values.
+ * Those are what an effect gets here. In Media3's default SDR working colour
+ * space a decoded SDR frame arrives as it is in the file, and a tone-mapped HDR
+ * one arrives gamma-encoded too. (Its own colour effects are avoided because
+ * their formulas aren't Flutter's.)
+ */
+@OptIn(UnstableApi::class)
+private class ColorMatrixEffect(private val matrix: DoubleArray) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean) =
+        ColorMatrixProgram(matrix, useHdr)
+}
+
+@OptIn(UnstableApi::class)
+private class ColorMatrixProgram(matrix: DoubleArray, useHdr: Boolean) :
+    BaseGlShaderProgram(useHdr, /* texturePoolCapacity= */ 1) {
+    private companion object {
+        const val VERTEX = """
+            attribute vec4 aFramePosition;
+            varying vec2 vTexSamplingCoord;
+            void main() {
+              gl_Position = aFramePosition;
+              vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
+            }
+        """
+
+        // Video is opaque: the alpha row has nothing to do.
+        const val FRAGMENT = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
+            precision mediump float;
+            #endif
+            uniform sampler2D uTexSampler;
+            uniform mat3 uColor;
+            uniform vec3 uOffset;
+            varying vec2 vTexSamplingCoord;
+            void main() {
+              vec4 color = texture2D(uTexSampler, vTexSamplingCoord);
+              gl_FragColor =
+                  vec4(clamp(uColor * color.rgb + uOffset, 0.0, 1.0), color.a);
+            }
+        """
+    }
+
+    private val program = try {
+        GlProgram(VERTEX.trimIndent(), FRAGMENT.trimIndent())
+    } catch (e: GlUtil.GlException) {
+        throw VideoFrameProcessingException(e)
+    }
+
+    init {
+        fun at(row: Int, column: Int) = matrix[row * 5 + column].toFloat()
+        program.setBufferAttribute(
+            "aFramePosition",
+            GlUtil.getNormalizedCoordinateBounds(),
+            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+        )
+        // GL reads matrices column by column.
+        program.setFloatsUniform("uColor", FloatArray(9) { at(row = it % 3, column = it / 3) })
+        // Alpha is 1, so its column is one more offset.
+        program.setFloatsUniform("uOffset", FloatArray(3) { at(it, 3) + at(it, 4) / 255 })
+    }
+
+    override fun configure(inputWidth: Int, inputHeight: Int) = Size(inputWidth, inputHeight)
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0)
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4)
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            program.delete()
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
 }

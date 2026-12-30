@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../model/color_adjust.dart';
+import '../rendering/adjusted.dart';
+
 /// Plays a stretch of a video file in a loop, over its [still] until (or
 /// unless) the video can play. Silent unless [audible].
 ///
@@ -18,6 +21,9 @@ class ClipPlayer extends StatefulWidget {
   final ImageProvider? still;
   final BoxFit fit;
 
+  /// The slot's filter and adjustments, on the video and its [still].
+  final ColorAdjust? adjust;
+
   /// Holds the picture at this instant instead of playing (a trim handle being
   /// dragged). Back to null resumes from [startMs].
   final int? scrubMs;
@@ -30,6 +36,7 @@ class ClipPlayer extends StatefulWidget {
     this.audible = false,
     this.still,
     this.fit = BoxFit.cover,
+    this.adjust,
     this.scrubMs,
   });
 
@@ -159,21 +166,24 @@ class _ClipPlayerState extends State<ClipPlayer> {
   Widget build(BuildContext context) {
     final still = widget.still;
     final controller = _controller;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (still != null)
-          Image(image: still, fit: widget.fit, gaplessPlayback: true),
-        if (_ready && controller != null)
-          FittedBox(
-            fit: widget.fit,
-            clipBehavior: Clip.hardEdge,
-            child: SizedBox.fromSize(
-              size: controller.value.size,
-              child: VideoPlayer(controller),
+    return Adjusted(
+      adjust: widget.adjust,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (still != null)
+            Image(image: still, fit: widget.fit, gaplessPlayback: true),
+          if (_ready && controller != null)
+            FittedBox(
+              fit: widget.fit,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox.fromSize(
+                size: controller.value.size,
+                child: VideoPlayer(controller),
+              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

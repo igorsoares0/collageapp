@@ -98,6 +98,9 @@ class VideoSlide {
   final int slide;
   final VideoClip clip;
   final VideoPlacement placement;
+
+  /// See [SlideExportJob.colorMatrix].
+  final Float64List? colorMatrix;
   final int width;
   final int height;
   final Uint8List _white;
@@ -107,6 +110,7 @@ class VideoSlide {
     required this.slide,
     required this.clip,
     required this.placement,
+    this.colorMatrix,
     required this.width,
     required this.height,
     required Uint8List white,
@@ -137,6 +141,7 @@ class VideoSlide {
         height: height,
         box: placement.box,
         matrix: placement.matrix,
+        colorMatrix: colorMatrix,
       );
     } finally {
       image.dispose();

@@ -45,6 +45,10 @@ class SlideExportJob {
   /// the slide's pixels.
   final Float64List matrix;
 
+  /// What the slot's filter and adjustments do to the video's colours: a 4×5
+  /// matrix (see ColorAdjust), or null for nothing.
+  final Float64List? colorMatrix;
+
   const SlideExportJob({
     required this.id,
     required this.clip,
@@ -53,6 +57,7 @@ class SlideExportJob {
     required this.height,
     required this.box,
     required this.matrix,
+    this.colorMatrix,
   });
 }
 
@@ -133,6 +138,7 @@ class VideoService {
         'boxWidth': job.box.width,
         'boxHeight': job.box.height,
         'matrix': job.matrix,
+        'colorMatrix': job.colorMatrix,
       });
     } catch (_) {
       return null;

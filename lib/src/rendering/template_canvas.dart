@@ -18,6 +18,7 @@ import '../model/slot_content.dart';
 import '../model/template.dart';
 import '../model/video_clip.dart';
 import '../theme.dart';
+import 'adjusted.dart';
 import 'frame_assets.dart';
 import 'video_export.dart';
 
@@ -2421,21 +2422,29 @@ class _ImageSlot extends StatelessWidget {
     final video = content.videoFor(layer.slotId);
     final matte = videoMatte;
     if (video != null && matte != null) {
+      // Never through [Adjusted]: a filtered white is no longer white, and the
+      // overlay would misjudge how much of the video shows. The platform
+      // applies the slot's colours to the video itself.
       return SizedBox(
         width: w,
         height: h,
         child: ColoredBox(key: matte.boxes[layer.slotId], color: matte.color),
       );
     }
+    final own = content.displayImageFor(layer.slotId);
     final image =
-        content.displayImageFor(layer.slotId) ??
+        own ??
         (showTemplatePhotos
             ? resolvePhoto(layer.imageAssetId, assetCatalog)
             : null);
     if (image != null) {
       return Stack(
         children: [
-          Image(image: image, width: w, height: h, fit: BoxFit.cover),
+          Adjusted(
+            // The designer's sample is shown as the designer left it.
+            adjust: own == null ? null : content.adjustFor(layer.slotId),
+            child: Image(image: image, width: w, height: h, fit: BoxFit.cover),
+          ),
           if (video != null && showVideoBadge)
             Positioned(
               // Clear of rounded corners, which would clip it.

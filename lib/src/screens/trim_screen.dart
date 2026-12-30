@@ -5,7 +5,9 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 
 import '../api/video_service.dart';
+import '../model/color_adjust.dart';
 import '../model/video_clip.dart';
+import '../rendering/adjusted.dart';
 import '../theme.dart';
 import '../widgets/clip_player.dart';
 import '../widgets/layer_ui.dart';
@@ -23,11 +25,15 @@ class TrimScreen extends StatefulWidget {
   /// The clip's current still, shown until the video plays.
   final ImageProvider? poster;
 
+  /// The slot's filter and adjustments, so the video looks as it will.
+  final ColorAdjust? adjust;
+
   const TrimScreen({
     super.key,
     required this.clip,
     required this.videoService,
     this.poster,
+    this.adjust,
   });
 
   @override
@@ -97,6 +103,7 @@ class _TrimScreenState extends State<TrimScreen> {
                         audible: !clip.muted,
                         still: widget.poster,
                         scrubMs: _scrub,
+                        adjust: widget.adjust,
                       ),
                     ),
                   ),
@@ -124,6 +131,7 @@ class _TrimScreenState extends State<TrimScreen> {
             _Filmstrip(
               clip: clip,
               videoService: widget.videoService,
+              adjust: widget.adjust,
               start: _start,
               end: _end,
               onChanged: _change,
@@ -152,6 +160,7 @@ class _TrimScreenState extends State<TrimScreen> {
 class _Filmstrip extends StatefulWidget {
   final VideoClip clip;
   final VideoService videoService;
+  final ColorAdjust? adjust;
   final int start;
   final int end;
 
@@ -162,6 +171,7 @@ class _Filmstrip extends StatefulWidget {
   const _Filmstrip({
     required this.clip,
     required this.videoService,
+    required this.adjust,
     required this.start,
     required this.end,
     required this.onChanged,
@@ -347,23 +357,26 @@ class _FilmstripState extends State<_Filmstrip> {
                       child: ClipRect(
                         child: ColoredBox(
                           color: context.colors.paperDeep,
-                          child: Stack(
-                            children: [
-                              for (final MapEntry(:key, :value)
-                                  in _frames.entries)
-                                if (value != null)
-                                  Positioned(
-                                    left: key * _tile,
-                                    width: _tile,
-                                    top: 0,
-                                    bottom: 0,
-                                    child: Image.memory(
-                                      value,
-                                      fit: BoxFit.cover,
-                                      gaplessPlayback: true,
+                          child: Adjusted(
+                            adjust: widget.adjust,
+                            child: Stack(
+                              children: [
+                                for (final MapEntry(:key, :value)
+                                    in _frames.entries)
+                                  if (value != null)
+                                    Positioned(
+                                      left: key * _tile,
+                                      width: _tile,
+                                      top: 0,
+                                      bottom: 0,
+                                      child: Image.memory(
+                                        value,
+                                        fit: BoxFit.cover,
+                                        gaplessPlayback: true,
+                                      ),
                                     ),
-                                  ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),

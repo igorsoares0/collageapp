@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import 'color_adjust.dart';
 import 'template.dart';
 import 'video_clip.dart';
 
@@ -68,6 +69,10 @@ class SlotContent {
   /// Videos, keyed by slot id. A slot in here also has an entry in [images]:
   /// the video's still (see [VideoClip]), which is what the canvas paints.
   final Map<String, VideoClip> videos;
+
+  /// Filter and colour adjustments, keyed by slot id. They belong to the SLOT:
+  /// another photo or video in it gets the same look. Never an identity.
+  final Map<String, ColorAdjust> adjusts;
   final Map<String, Offset> offsets;
   final Map<String, double> scales;
 
@@ -125,6 +130,7 @@ class SlotContent {
     this.images = const {},
     this.cutouts = const {},
     this.videos = const {},
+    this.adjusts = const {},
     this.offsets = const {},
     this.scales = const {},
     this.stretchX = const {},
@@ -155,6 +161,8 @@ class SlotContent {
 
   VideoClip? videoFor(String slotId) => videos[slotId];
   bool hasVideo(String slotId) => videos.containsKey(slotId);
+
+  ColorAdjust? adjustFor(String slotId) => adjusts[slotId];
 
   Offset offsetFor(String slotId) => offsets[slotId] ?? Offset.zero;
   double scaleFor(String slotId) => scales[slotId] ?? 1.0;
@@ -273,6 +281,25 @@ class SlotContent {
       slotId: videos[slotId]!.copyWith(muted: muted),
     },
   );
+
+  SlotContent withAdjust(String slotId, ColorAdjust value) => _copy(
+    adjusts: value.isIdentity
+        ? _without(adjusts, slotId)
+        : {...adjusts, slotId: value},
+  );
+
+  /// Forgets the adjustments of slots not in [slotIds]. A deleted element's id
+  /// can be handed out again, and the new one must not come out filtered.
+  SlotContent keepingAdjusts(Iterable<String> slotIds) {
+    final kept = slotIds.toSet();
+    if (adjusts.keys.every(kept.contains)) return this;
+    return _copy(
+      adjusts: {
+        for (final e in adjusts.entries)
+          if (kept.contains(e.key)) e.key: e.value,
+      },
+    );
+  }
 
   static Map<String, T> _without<T>(Map<String, T> map, String slotId) => {
     for (final e in map.entries)
@@ -411,6 +438,7 @@ class SlotContent {
     images: images,
     cutouts: cutouts,
     videos: videos,
+    adjusts: adjusts,
     offsets: offsets,
     scales: scales,
     stretchX: stretchX,
@@ -431,6 +459,7 @@ class SlotContent {
     Map<String, ImageProvider>? images,
     Map<String, ImageProvider>? cutouts,
     Map<String, VideoClip>? videos,
+    Map<String, ColorAdjust>? adjusts,
     Map<String, Offset>? offsets,
     Map<String, double>? scales,
     Map<String, double>? stretchX,
@@ -451,6 +480,7 @@ class SlotContent {
     images: images ?? this.images,
     cutouts: cutouts ?? this.cutouts,
     videos: videos ?? this.videos,
+    adjusts: adjusts ?? this.adjusts,
     offsets: offsets ?? this.offsets,
     scales: scales ?? this.scales,
     stretchX: stretchX ?? this.stretchX,
