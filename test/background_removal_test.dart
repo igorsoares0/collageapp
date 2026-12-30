@@ -287,9 +287,7 @@ void main() {
 
     Future<void> tapCanvasCentre(WidgetTester tester) async {
       await tester.tapAt(
-        tester
-            .getRect(find.byKey(const ValueKey('slide-background-0')))
-            .center,
+        tester.getRect(find.byKey(const ValueKey('slide-background-0'))).center,
       );
       await tester.pumpAndSettle();
     }
@@ -333,7 +331,10 @@ void main() {
             : slide.center + Offset(slide.width * 0.2, slide.height * 0.2),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Replace photo'), findsOneWidget);
+      expect(
+        find.text(filled ? 'Replace' : 'Add photo or video'),
+        findsOneWidget,
+      );
     }
 
     /// Removes the background, answering with a fresh cutout.

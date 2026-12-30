@@ -24,6 +24,9 @@ dependencies:
   material_symbols_icons: ^4.2951.0
   gal: ^2.3.2
   url_launcher: ^6.3.2
+  # Video previews. Brings its own Media3, which the slide encoder must match —
+  # see android/app/build.gradle.kts before upgrading.
+  video_player: ^2.14.1
 
 dev_dependencies:
   flutter_test:
@@ -31,6 +34,8 @@ dev_dependencies:
   flutter_lints: ^5.0.0
   # Lets tests swap in a fake gallery picker (photos-first flow).
   image_picker_platform_interface: ^2.11.1
+  # Lets tests play videos without a platform.
+  video_player_platform_interface: ^6.9.0
 
 flutter:
   uses-material-design: true

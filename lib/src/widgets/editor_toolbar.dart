@@ -33,20 +33,25 @@ class EditorToolbar extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
+            flex: 2,
             child: ToolButton(
               icon: Symbols.title,
               label: 'Text',
               onTap: onText,
             ),
           ),
+          // Wider than its neighbours: the label says both, and must not fade
+          // out on a narrow phone.
           Expanded(
+            flex: 3,
             child: ToolButton(
-              icon: Symbols.imagesmode,
-              label: 'Photo',
+              icon: Symbols.animated_images,
+              label: 'Photo/Video',
               onTap: onPhoto,
             ),
           ),
           Expanded(
+            flex: 2,
             child: ToolButton(
               icon: Symbols.grid_view,
               label: 'Layout',
@@ -54,6 +59,7 @@ class EditorToolbar extends StatelessWidget {
             ),
           ),
           Expanded(
+            flex: 2,
             child: ToolButton(
               icon: Symbols.interests,
               label: 'Assets',
@@ -61,6 +67,7 @@ class EditorToolbar extends StatelessWidget {
             ),
           ),
           Expanded(
+            flex: 2,
             child: ToolButton(
               icon: Symbols.format_paint,
               label: 'Colour',
@@ -68,6 +75,7 @@ class EditorToolbar extends StatelessWidget {
             ),
           ),
           Expanded(
+            flex: 2,
             child: ToolButton(
               icon: Symbols.layers,
               label: 'Layers',

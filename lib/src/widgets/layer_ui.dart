@@ -151,6 +151,10 @@ class SecondaryButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final double height;
 
+  /// For two buttons sharing a row: tighter sides, and the label shrinks a
+  /// hair rather than wrapping.
+  final bool dense;
+
   const SecondaryButton({
     super.key,
     required this.label,
@@ -159,6 +163,7 @@ class SecondaryButton extends StatelessWidget {
     this.busy = false,
     required this.onPressed,
     this.height = 54,
+    this.dense = false,
   });
 
   @override
@@ -176,7 +181,7 @@ class SecondaryButton extends StatelessWidget {
             color: onPressed == null ? context.colors.rule : context.colors.ink,
           ),
           minimumSize: Size(0, height),
-          padding: const EdgeInsets.symmetric(horizontal: 20),
+          padding: EdgeInsets.symmetric(horizontal: dense ? 12 : 20),
           textStyle: AppType.label,
         ).copyWith(overlayColor: _pressOverlay(context.colors.ink)),
         child: _ButtonRow(
@@ -184,6 +189,7 @@ class SecondaryButton extends StatelessWidget {
           icon: icon,
           mark: mark,
           busy: busy,
+          shrink: dense,
           centered: icon == null,
         ),
       ),
@@ -236,6 +242,7 @@ class _ButtonRow extends StatelessWidget {
   final IconData? icon;
   final Widget? mark;
   final bool busy;
+  final bool shrink;
   final bool centered;
 
   const _ButtonRow({
@@ -243,6 +250,7 @@ class _ButtonRow extends StatelessWidget {
     this.icon,
     this.mark,
     this.busy = false,
+    this.shrink = false,
     this.centered = false,
   });
 
@@ -254,7 +262,7 @@ class _ButtonRow extends StatelessWidget {
         // A marked label shares its row with one thing more; on a 360dp phone it
         // shrinks a hair rather than breaking onto a second line.
         Expanded(
-          child: mark == null
+          child: mark == null && !shrink
               ? label
               : FittedBox(
                   fit: BoxFit.scaleDown,

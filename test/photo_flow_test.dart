@@ -23,16 +23,15 @@ const _pngB64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQ'
     'DwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-/// Gallery picker stub: multi-image picks resolve to [multiResult] without
+/// Gallery picker stub: multiple picks resolve to [multiResult] without
 /// any platform channel. Extends (not implements) the platform interface so
 /// the instance setter's token verification passes.
 class _FakeImagePicker extends ImagePickerPlatform {
   List<XFile> multiResult = const [];
 
   @override
-  Future<List<XFile>> getMultiImageWithOptions({
-    MultiImagePickerOptions options = const MultiImagePickerOptions(),
-  }) async => multiResult;
+  Future<List<XFile>> getMedia({required MediaOptions options}) async =>
+      multiResult;
 }
 
 /// The photos-first flow: the toolbar's Photo action multi-selects from the
@@ -70,7 +69,7 @@ void main() {
       for (var i = 0; i < 3; i++) XFile.fromData(pngBytes, name: 'p$i.png'),
     ];
     await pumpDraft(tester);
-    await tester.tap(find.text('Photo'));
+    await tester.tap(find.text('Photo/Video'));
     await tester.pumpAndSettle();
 
     // The layout picker is up, offering only 3-cell presets.
@@ -108,14 +107,14 @@ void main() {
       'sheet', (tester) async {
     picker.multiResult = [XFile.fromData(pngBytes, name: 'solo.png')];
     await pumpDraft(tester);
-    await tester.tap(find.text('Photo'));
+    await tester.tap(find.text('Photo/Video'));
     await tester.pumpAndSettle();
 
     expect(find.text('Choose a layout'), findsNothing);
     // The element arrived selected WITH its photo: the photo contextual bar
     // is up. After Done, no pick icon anywhere — a selected slot shows the
     // replace overlay (same glyph), so deselect before asserting.
-    expect(find.text('Replace photo'), findsOneWidget);
+    expect(find.text('Replace'), findsOneWidget);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(pickTargets, findsNothing);
@@ -125,7 +124,7 @@ void main() {
   testWidgets('cancelling the gallery pick changes nothing', (tester) async {
     picker.multiResult = const [];
     await pumpDraft(tester);
-    await tester.tap(find.text('Photo'));
+    await tester.tap(find.text('Photo/Video'));
     await tester.pumpAndSettle();
 
     expect(find.text('Choose a layout'), findsNothing);

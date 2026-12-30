@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -12,6 +13,7 @@ import '../api/background_remover.dart';
 import '../api/entitlements.dart';
 import '../api/project_store.dart';
 import '../api/template_store.dart';
+import '../api/video_service.dart';
 import '../model/asset_record.dart';
 import '../model/migrate_v4.dart';
 import '../model/photo_slots.dart';
@@ -19,12 +21,17 @@ import '../model/slide_aware.dart';
 import '../model/slide_ops.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/video_clip.dart';
+import '../model/video_slides.dart';
 import '../rendering/export.dart';
 import '../rendering/snap.dart';
 import '../rendering/template_canvas.dart';
+import '../rendering/video_export.dart';
 import '../theme.dart';
 import 'export_screen.dart';
 import 'paywall_screen.dart';
+import 'trim_screen.dart';
+import '../widgets/clip_player.dart';
 import '../widgets/editor_toolbar.dart';
 import '../widgets/grid_style_bar.dart';
 import '../widgets/insert_sheets.dart';
@@ -71,6 +78,9 @@ class TemplateScreen extends StatefulWidget {
   /// (and disposed) by the editor; tests hand in a fake.
   final BackgroundRemover? backgroundRemover;
 
+  /// Reads and encodes videos. Null = the platform's; tests hand in a fake.
+  final VideoService? videoService;
+
   /// Where [id] loads from; the preview hands over its own (shared cache).
   /// Null = a fresh default store.
   final TemplateStore? store;
@@ -84,6 +94,7 @@ class TemplateScreen extends StatefulWidget {
     this.fontResolver = googleFontsResolver,
     this.entitlements,
     this.backgroundRemover,
+    this.videoService,
     this.store,
   }) : assert(
          (id != null ? 1 : 0) +
@@ -128,6 +139,18 @@ class _TemplateScreenState extends State<TemplateScreen>
 
   /// Photo slots whose background is being removed right now.
   final Set<String> _cuttingOut = {};
+
+  late final VideoService _video = widget.videoService ?? VideoService();
+
+  /// A picked video is being read and copied into the project.
+  bool _addingVideo = false;
+
+  /// The context bar's preview plays with sound: only after the user turned
+  /// the sound on right there. Selecting a video never makes noise by itself.
+  bool _previewAudible = false;
+
+  /// Set while the export photographs the canvas for its videos.
+  VideoMatte? _matte;
   // ONE RepaintBoundary over the whole continuous canvas. The export rasters it
   // once and slices per slide (capturePngSlices), so the seams line up by
   // construction — this replaced a key per panel, where each slide was an
@@ -623,7 +646,8 @@ class _TemplateScreenState extends State<TemplateScreen>
   }
 
   /// Adds a fresh image element to the focused panel, centered. With [image]
-  /// the photo lands in the same undo step; without one the gallery opens
+  /// the photo — or the [video] it is the still of — lands in the same undo
+  /// step; without one the gallery opens
   /// right away (an empty image element is useless on its own).
   /// [frameAssetId]/[aspect] make it a framed photo slot (polaroid etc.) —
   /// the box follows the frame's aspect so the window isn't distorted.
@@ -631,6 +655,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     String? frameAssetId,
     double aspect = 1,
     ImageProvider? image,
+    VideoClip? video,
   }) {
     final slide = _focusedSlide;
     final token = _uniqueToken('image');
@@ -652,12 +677,16 @@ class _TemplateScreenState extends State<TemplateScreen>
     _record();
     setState(() {
       _document = addLayerToSlide(_doc, slide, layer);
-      if (image != null) _content = _content.withImage(token, image);
+      if (image != null) {
+        _content = video == null
+            ? _content.withImage(token, image)
+            : _content.withVideo(token, video, image);
+      }
       _selectedSlot = token;
       _editingSlot = null;
       _backgroundMode = false;
     });
-    if (image == null) _pickImage(token);
+    if (image == null) _pickMedia(token);
   }
 
   /// A grid id and its cell slot ids unused by the template or anything the
@@ -1073,6 +1102,8 @@ class _TemplateScreenState extends State<TemplateScreen>
         if (image != null) next = next.withImage(token, image);
         final cutout = _content.cutouts[l.slotId];
         if (cutout != null) next = next.withCutout(token, cutout);
+        final video = _content.videoFor(l.slotId);
+        if (video != null) next = next.withVideo(token, video, image!);
         next = _copyTransforms(next, l.slotId, token, nudge);
       case StickerLayer l:
         final token = _uniqueToken('sticker');
@@ -1223,6 +1254,7 @@ class _TemplateScreenState extends State<TemplateScreen>
             ..._content.cutouts.values,
           ])
             if (imageFileName(image) != null) imageFileName(image)!,
+          for (final video in _content.videos.values) video.fileName,
         }),
       );
     }
@@ -1250,18 +1282,183 @@ class _TemplateScreenState extends State<TemplateScreen>
     }
   }
 
-  /// Picks ONE photo from the gallery into [slotId] — the flow behind a
-  /// slot's pick icon and the photo bar's Replace.
-  Future<void> _pickImage(String slotId) async {
+  /// Picks ONE photo or video from the gallery into [slotId] — the flow behind
+  /// a slot's pick icon and the photo bar's Replace. Grid cells take photos
+  /// only: a cell can't be selected on its own, so a video there would have no
+  /// trim and no sound switch.
+  Future<void> _pickMedia(String slotId) async {
+    final takesVideo = _imageLayer(slotId) != null;
     // maxWidth caps decode memory (canvas is 1080 wide, 2x for sharpness).
-    final file = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 2160,
-    );
+    final file = takesVideo
+        ? await _picker.pickMedia(maxWidth: 2160)
+        : await _picker.pickImage(source: ImageSource.gallery, maxWidth: 2160);
     if (file == null) return;
+    if (takesVideo && _isVideo(file)) {
+      if (mounted) await _useVideo(file.path, slotId: slotId);
+      return;
+    }
     final image = await _persistImage(await file.readAsBytes());
     if (!mounted) return;
     _edit(_content.withImage(slotId, image));
+  }
+
+  ImageLayer? _imageLayer(String slotId) {
+    for (final layer in _allLayers) {
+      if (layer is ImageLayer && layer.slotId == slotId) return layer;
+    }
+    return null;
+  }
+
+  /// The gallery picker says nothing about a file's type on Android beyond its
+  /// name, whose extension it derives from the MIME type.
+  static bool _isVideo(XFile file) {
+    final mime = file.mimeType;
+    if (mime != null) return mime.startsWith('video/');
+    final name = (file.path.isEmpty ? file.name : file.path).toLowerCase();
+    return RegExp(
+      r'\.(mp4|m4v|mov|3gpp?|3g2|webm|mkv|avi|mpe?g|ts|mts|m2ts|wmv|flv)$',
+    ).hasMatch(name);
+  }
+
+  /// True for a Pro user; a free one is taken to the paywall instead.
+  Future<bool> _requirePro() async {
+    if (_entitlements.isPro.value) return true;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PaywallScreen(entitlements: _entitlements),
+      ),
+    );
+    // A purchase drops the bar's PRO marks.
+    if (mounted) setState(() {});
+    return false;
+  }
+
+  /// Whether the slide [slotId] sits in — or, without one, the slide a new
+  /// element lands in — already has another video.
+  bool _slideTaken(String? slotId) {
+    final layer = slotId == null ? null : _imageLayer(slotId);
+    final slide = layer == null
+        ? _focusedSlide
+        : paintedSlide(_doc, layer, _content);
+    return placedVideos(
+      _doc,
+      _content,
+    ).any((v) => v.slide == slide && v.layer.slotId != slotId);
+  }
+
+  static const _kOneVideoMessage = 'One video per slide for now.';
+  static const _kBadVideoMessage = "This video can't be used.";
+
+  /// Puts the picked video at [path] in [slotId], or in a new element (Pro).
+  /// Long files take a moment to copy; the editor stays usable meanwhile.
+  Future<void> _useVideo(String path, {String? slotId}) async {
+    if (!await _requirePro() || !mounted || _addingVideo) return;
+    setState(() => _addingVideo = true);
+    final messenger = ScaffoldMessenger.of(context);
+    showLayerMessage(context, 'Adding your video…');
+    try {
+      final info = await _video.probe(path);
+      if (!mounted) return;
+      if (info == null) {
+        showLayerMessage(context, _kBadVideoMessage);
+        return;
+      }
+      if (_slideTaken(slotId)) {
+        showLayerMessage(context, _kOneVideoMessage);
+        return;
+      }
+      final stored = await _persistVideo(path);
+      final clip = VideoClip(
+        path: stored ?? path,
+        durationMs: info.durationMs,
+        width: info.width,
+        height: info.height,
+        hasAudio: info.hasAudio,
+        trimStartMs: 0,
+        trimEndMs: math.min(info.durationMs, kMaxClipDuration.inMilliseconds),
+      );
+      final poster = stored == null ? null : await _videoPoster(clip);
+      if (!mounted) return;
+      if (poster == null) {
+        showLayerMessage(context, _kBadVideoMessage);
+        return;
+      }
+      // The slot may be gone, or its slide taken, by now.
+      if (slotId != null && _imageLayer(slotId) == null) return;
+      if (_slideTaken(slotId)) {
+        showLayerMessage(context, _kOneVideoMessage);
+        return;
+      }
+      messenger.hideCurrentSnackBar();
+      _previewAudible = false;
+      if (slotId == null) {
+        _addImageLayer(image: poster, video: clip);
+      } else {
+        _edit(_content.withVideo(slotId, clip, poster));
+      }
+    } finally {
+      if (mounted) setState(() => _addingVideo = false);
+    }
+  }
+
+  /// Copies a picked video into the project and returns its new path — the
+  /// picker's own copy lives in a cache the OS may empty. Null when it can't be
+  /// written. Without a project store (tests) the picked file is used as is.
+  Future<String?> _persistVideo(String path) async {
+    final store = widget.projects;
+    if (store == null) return path;
+    final extension = RegExp(r'\.(\w+)$').firstMatch(path)?[1] ?? 'mp4';
+    try {
+      final file = await store.saveVideo(
+        _projectId ??= _newProjectId(),
+        'vid_${DateTime.now().millisecondsSinceEpoch}'
+        '_${_imageSeq++}.$extension',
+        File(path),
+      );
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The still a slot shows for [clip]: the frame its stretch starts on. Always
+  /// a new file, like every photo (see [_persistImage]).
+  Future<ImageProvider?> _videoPoster(VideoClip clip) async {
+    final bytes = await _video.poster(
+      clip.path,
+      timeMs: clip.trimStartMs,
+      maxWidth: 2160,
+    );
+    return bytes == null ? null : _persistImage(bytes, prefix: 'poster');
+  }
+
+  /// Opens the trim screen for the video in [slotId] (Pro).
+  Future<void> _trimVideo(String slotId) async {
+    if (!await _requirePro() || !mounted) return;
+    final clip = _content.videoFor(slotId);
+    final still = _content.imageFor(slotId);
+    if (clip == null) return;
+    setState(() => _previewAudible = false);
+    final range = await Navigator.of(context).push<TrimRange>(
+      MaterialPageRoute(
+        builder: (_) =>
+            TrimScreen(clip: clip, videoService: _video, poster: still),
+      ),
+    );
+    if (range == null ||
+        (range.startMs == clip.trimStartMs && range.endMs == clip.trimEndMs)) {
+      return;
+    }
+    // Same start, same frame.
+    final poster = range.startMs == clip.trimStartMs
+        ? still
+        : await _videoPoster(clip.copyWith(trimStartMs: range.startMs));
+    if (!mounted || _content.videoFor(slotId)?.path != clip.path) return;
+    if (poster == null) {
+      showLayerMessage(context, "Couldn't trim this video. Try again.");
+      return;
+    }
+    _edit(_content.withVideoTrim(slotId, range.startMs, range.endMs, poster));
   }
 
   /// Cuts the subject out of the photo in [slotId] (Pro). The original stays in
@@ -1271,16 +1468,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// left, selected something else, or changed the photo — the result is
   /// dropped silently.
   Future<void> _removeBackground(String slotId) async {
-    if (!_entitlements.isPro.value) {
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => PaywallScreen(entitlements: _entitlements),
-        ),
-      );
-      // A purchase drops the button's PRO mark.
-      if (mounted) setState(() {});
-      return;
-    }
+    if (!await _requirePro()) return;
     final photo = _content.imageFor(slotId);
     if (photo == null || _cuttingOut.contains(slotId)) return;
     bool stillWanted() =>
@@ -1370,9 +1558,23 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// gallery pick: one photo becomes a plain image element; several open the
   /// layout picker (presets for that exact count, previewed with the actual
   /// photos) and land as a pre-filled grid, one undo step, nothing selected.
+  /// A video on its own becomes a video element; among other picks it is left
+  /// out.
   Future<void> _insertPhotos() async {
-    final files = await _picker.pickMultiImage(maxWidth: 2160);
-    if (files.isEmpty) return;
+    final picked = await _picker.pickMultipleMedia(maxWidth: 2160);
+    if (picked.isEmpty || !mounted) return;
+    if (picked.length == 1 && _isVideo(picked.single)) {
+      await _useVideo(picked.single.path);
+      return;
+    }
+    final files = [
+      for (final file in picked)
+        if (!_isVideo(file)) file,
+    ];
+    if (files.length < picked.length) {
+      showLayerMessage(context, 'Videos go in one at a time.');
+      if (files.isEmpty) return;
+    }
     final bytesList = <Uint8List>[
       for (final file in files) await file.readAsBytes(),
     ];
@@ -1405,6 +1607,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     final isText = _allLayers.any((l) => l is TextLayer && l.slotId == slotId);
     final wasSelected = _selectedSlot == slotId;
     if (!wasSelected) {
+      _previewAudible = false;
       // Same tick the snap/rotation locks use — selection is a physical event.
       HapticFeedback.selectionClick();
       setState(() {
@@ -1458,7 +1661,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       _editingSlot = null;
       _backgroundMode = false;
     });
-    _pickImage(slotId);
+    _pickMedia(slotId);
   }
 
   /// A carousel dot's tap: focus panel [index] and slide it into view. The
@@ -1575,8 +1778,21 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// editor's cursor) live inside the boundary and would end up in the PNG.
   Future<void> _openExport() async {
     if (_exporting) return;
+    final videos = placedVideos(_doc, _content);
+    if (videos.any((v) => v.crossesCut)) {
+      showLayerMessage(
+        context,
+        "A video can't cross between slides yet. Move it inside one slide.",
+      );
+      return;
+    }
+    if ({for (final v in videos) v.slide}.length < videos.length) {
+      showLayerMessage(context, _kOneVideoMessage);
+      return;
+    }
     setState(() => _exporting = true);
     DocumentRaster? raster;
+    final videoSlides = <VideoSlide>[];
     try {
       if (_selectedSlot != null || _editingSlot != null) {
         setState(() {
@@ -1592,11 +1808,20 @@ class _TemplateScreenState extends State<TemplateScreen>
         _doc,
         targetSlideWidth: _doc.slideWidth,
       );
+      if (videos.isNotEmpty) {
+        videoSlides.addAll(await _captureVideoSlides(videos, raster));
+      }
     } catch (e) {
+      raster?.dispose();
       if (mounted) showLayerMessage(context, 'Export failed: $e');
       return;
     } finally {
-      if (mounted) setState(() => _exporting = false);
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _matte = null;
+        });
+      }
     }
     if (!mounted) {
       raster.dispose();
@@ -1609,7 +1834,158 @@ class _TemplateScreenState extends State<TemplateScreen>
         builder: (_) => ExportScreen(
           raster: raster!,
           document: _doc,
+          videos: videoSlides,
+          videoService: _video,
           projectSaved: widget.projects != null,
+        ),
+      ),
+    );
+  }
+
+  /// Photographs the slides holding [videos] over white and over black, and
+  /// notes where each video goes (see video_export.dart). [raster], the normal
+  /// picture, covers the canvas meanwhile.
+  ///
+  /// Each shot is the whole document, so it is cut down to the slides that
+  /// matter and dropped before the next one.
+  Future<List<VideoSlide>> _captureVideoSlides(
+    List<PlacedVideo> videos,
+    DocumentRaster raster,
+  ) async {
+    final boxes = {for (final v in videos) v.layer.slotId: GlobalKey()};
+    Future<List<({Uint8List rgba, int width, int height})>> shoot(
+      Color color,
+    ) async {
+      setState(() {
+        _matte = VideoMatte(color: color, boxes: boxes, cover: raster.image);
+      });
+      await WidgetsBinding.instance.endOfFrame;
+      final shot = await rasterDocument(
+        _canvasKey,
+        _doc,
+        targetSlideWidth: _doc.slideWidth,
+      );
+      try {
+        return [for (final v in videos) await slicePixels(shot, _doc, v.slide)];
+      } finally {
+        shot.dispose();
+      }
+    }
+
+    final white = await shoot(const Color(0xFFFFFFFF));
+    if (!mounted) return const [];
+    final boundary = _canvasKey.currentContext!.findRenderObject()!;
+    final placements = [
+      for (final v in videos)
+        videoPlacement(
+          boxes[v.layer.slotId]!.currentContext!.findRenderObject()!
+              as RenderBox,
+          boundary,
+          _doc,
+          v.slide,
+          raster.ratio,
+        ),
+    ];
+    final black = await shoot(const Color(0xFF000000));
+    return [
+      for (final (i, v) in videos.indexed)
+        VideoSlide(
+          slide: v.slide,
+          clip: v.clip,
+          placement: placements[i],
+          width: white[i].width,
+          height: white[i].height,
+          white: white[i].rgba,
+          black: black[i].rgba,
+        ),
+    ];
+  }
+
+  /// The contextual bar of a slot holding a video: what it is, playing, plus
+  /// replace, trim and sound. Same height as the photo's.
+  Widget _videoBar(String slotId, VideoClip video, int? number) {
+    return ContextBarShell(
+      key: ValueKey('bar-video-$slotId'),
+      title: number == null ? 'Video' : 'Video · Slot $number',
+      onDuplicate: () => _duplicateSelected(slotId),
+      onDelete: () => _deleteSelected(slotId),
+      onDone: _closeContextBar,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 64,
+              height: 80,
+              color: context.colors.paperDeep,
+              child: ClipPlayer(
+                path: video.path,
+                startMs: video.trimStartMs,
+                endMs: video.trimEndMs,
+                audible: _previewAudible && !video.muted,
+                still: _content.imageFor(slotId),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SecondaryButton(
+                    label: 'Replace',
+                    icon: Symbols.animated_images,
+                    busy: _addingVideo,
+                    height: AppSpace.minTarget,
+                    onPressed: () => _pickMedia(slotId),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SecondaryButton(
+                          label: 'Trim',
+                          icon: Symbols.content_cut,
+                          mark: _entitlements.isPro.value
+                              ? null
+                              : const ProMark(),
+                          dense: true,
+                          height: AppSpace.minTarget,
+                          onPressed: () => _trimVideo(slotId),
+                        ),
+                      ),
+                      if (video.hasAudio) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SecondaryButton(
+                            label: video.muted ? 'Sound off' : 'Sound on',
+                            icon: video.muted
+                                ? Symbols.volume_off
+                                : Symbols.volume_up,
+                            dense: true,
+                            height: AppSpace.minTarget,
+                            onPressed: () {
+                              _previewAudible = video.muted;
+                              _edit(
+                                _content.withVideoMuted(slotId, !video.muted),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Drag to move · pinch to resize · twist to rotate',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.sans(12.5, color: context.colors.inkSoft),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1628,87 +2004,91 @@ class _TemplateScreenState extends State<TemplateScreen>
         final media = MediaQuery.of(context);
         final keyboardInset = media.viewInsets.bottom;
         final safeBottom = media.viewPadding.bottom;
-        return Scaffold(
-          appBar: AppBar(
-            toolbarHeight: 60,
-            titleSpacing: 0,
-            centerTitle: false,
-            leading: const BackButton(),
-            shape: Border(bottom: BorderSide(color: context.colors.rule)),
-            title: document == null
-                ? null
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _doc.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppType.serif(17, height: 1.15),
-                      ),
-                      const SizedBox(height: 2),
-                      Eyebrow(
-                        _statusLine(),
-                        size: 11,
-                        color: context.colors.inkSoft,
-                      ),
-                    ],
+        // An edit between a video slide's two shots would garble its overlay.
+        return IgnorePointer(
+          ignoring: _matte != null,
+          child: Scaffold(
+            appBar: AppBar(
+              toolbarHeight: 60,
+              titleSpacing: 0,
+              centerTitle: false,
+              leading: const BackButton(),
+              shape: Border(bottom: BorderSide(color: context.colors.rule)),
+              title: document == null
+                  ? null
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _doc.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppType.serif(17, height: 1.15),
+                        ),
+                        const SizedBox(height: 2),
+                        Eyebrow(
+                          _statusLine(),
+                          size: 11,
+                          color: context.colors.inkSoft,
+                        ),
+                      ],
+                    ),
+              actions: [
+                if (document != null) ...[
+                  IconButton(
+                    icon: const Icon(Symbols.undo),
+                    tooltip: 'Undo',
+                    onPressed: _undoStack.isEmpty ? null : () => _undoEdit(),
                   ),
-            actions: [
-              if (document != null) ...[
-                IconButton(
-                  icon: const Icon(Symbols.undo),
-                  tooltip: 'Undo',
-                  onPressed: _undoStack.isEmpty ? null : () => _undoEdit(),
-                ),
-                IconButton(
-                  icon: const Icon(Symbols.redo),
-                  tooltip: 'Redo',
-                  onPressed: _redoStack.isEmpty ? null : () => _redoEdit(),
-                ),
-                // Export is the flow's finish line — a labeled button, not
-                // one more icon.
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, right: 12),
-                  child: Center(
-                    child: CompactButton(
-                      label: 'Export',
-                      onPressed: (_exporting || _awaitingPhotos)
-                          ? null
-                          : () => _openExport(),
-                      child: _exporting
-                          ? SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.5,
-                                color: context.colors.inkSoft,
-                              ),
-                            )
-                          : null,
+                  IconButton(
+                    icon: const Icon(Symbols.redo),
+                    tooltip: 'Redo',
+                    onPressed: _redoStack.isEmpty ? null : () => _redoEdit(),
+                  ),
+                  // Export is the flow's finish line — a labeled button, not
+                  // one more icon.
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, right: 12),
+                    child: Center(
+                      child: CompactButton(
+                        label: 'Export',
+                        onPressed: (_exporting || _awaitingPhotos)
+                            ? null
+                            : () => _openExport(),
+                        child: _exporting
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                  color: context.colors.inkSoft,
+                                ),
+                              )
+                            : null,
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
-          ),
-          body: switch (snapshot.connectionState) {
-            ConnectionState.done when snapshot.hasError => Center(
-              child: Text(
-                'Could not load template.\n${snapshot.error}',
-                textAlign: TextAlign.center,
+            ),
+            body: switch (snapshot.connectionState) {
+              ConnectionState.done when snapshot.hasError => Center(
+                child: Text(
+                  'Could not load template.\n${snapshot.error}',
+                  textAlign: TextAlign.center,
+                ),
               ),
-            ),
-            // Empty photo slots show their fill number (and read dark under
-            // light text) — editor-only hints, see PhotoSlotHints.
-            ConnectionState.done => PhotoSlotHints(
-              numbers: fillNumbers(_doc),
-              dark: slotsUnderLightText(_doc),
-              child: _buildBody(keyboardInset, safeBottom),
-            ),
-            _ => const Center(child: CircularProgressIndicator()),
-          },
+              // Empty photo slots show their fill number (and read dark under
+              // light text) — editor-only hints, see PhotoSlotHints.
+              ConnectionState.done => PhotoSlotHints(
+                numbers: fillNumbers(_doc),
+                dark: slotsUnderLightText(_doc),
+                child: _buildBody(keyboardInset, safeBottom),
+              ),
+              _ => const Center(child: CircularProgressIndicator()),
+            },
+          ),
         );
       },
     );
@@ -1990,6 +2370,8 @@ class _TemplateScreenState extends State<TemplateScreen>
                           assetCatalog: _catalog,
                           // The editor is the only place the cut lines show.
                           showCutGuides: true,
+                          showVideoBadges: !_exporting,
+                          videoMatte: _matte,
                           viewScale: viewScale,
                           guideXs: _guideXs,
                           guideYs: _guideYs,
@@ -2391,6 +2773,8 @@ class _TemplateScreenState extends State<TemplateScreen>
     final imageLayer = _selectedImageLayer();
     if (imageLayer != null) {
       final number = fillNumbers(_doc)[imageLayer.slotId];
+      final video = _content.videoFor(imageLayer.slotId);
+      if (video != null) return _videoBar(imageLayer.slotId, video, number);
       final photo = _content.displayImageFor(imageLayer.slotId);
       final hasCutout = _content.cutouts.containsKey(imageLayer.slotId);
       return ContextBarShell(
@@ -2419,10 +2803,11 @@ class _TemplateScreenState extends State<TemplateScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SecondaryButton(
-                      label: 'Replace photo',
-                      icon: Symbols.photo_library,
+                      label: photo == null ? 'Add photo or video' : 'Replace',
+                      icon: Symbols.animated_images,
+                      busy: _addingVideo,
                       height: AppSpace.minTarget,
-                      onPressed: () => _pickImage(imageLayer.slotId),
+                      onPressed: () => _pickMedia(imageLayer.slotId),
                     ),
                     const SizedBox(height: 8),
                     if (hasCutout) ...[

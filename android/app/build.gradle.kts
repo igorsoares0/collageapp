@@ -74,4 +74,12 @@ dependencies {
     // Background removal (BackgroundRemover.kt). Unbundled: the model comes
     // from Google Play services, so this adds ~200 KB to the app.
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+
+    // Slides with a video (VideoProcessor.kt). Media3 requires every one of its
+    // modules on the same version, and the video_player plugin brings some of
+    // its own: keep this equal to the `exoplayerVersion` it declares.
+    val media3Version = "1.9.2"
+    implementation("androidx.media3:media3-common:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
 }

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../model/migrate_v4.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/video_clip.dart';
 
 /// Highest project FILE layout this app understands — independent of the
 /// template schema. Files written by a NEWER app are refused instead of being
@@ -91,7 +92,8 @@ class ProjectSummary {
 /// migration, unlike the re-fetchable template cache in app support):
 ///
 ///     projects/<id>/project.json   the document (template + SlotContent)
-///     projects/<id>/images/…       the user's photos, one file per pick
+///     projects/<id>/images/…       the user's photos and videos, one file
+///                                  per pick
 ///
 /// Writes are atomic (temp file + rename) and QUEUED — concurrent saves of
 /// the same project can't interleave on the temp file — and reads are
@@ -305,6 +307,26 @@ class ProjectStore {
     return file;
   }
 
+  /// Persists one picked video next to the project's photos (same dir, same
+  /// cleanup) and returns its file. Copied file to file: a video can be
+  /// hundreds of MB and must never be held in memory. Same naming contract as
+  /// [saveImage].
+  Future<File> saveVideo(String projectId, String name, File source) async {
+    final dir = await _imagesDir(projectId);
+    await dir.create(recursive: true);
+    final file = File('${dir.path}/$name');
+    await _enqueue(() async {
+      try {
+        await source.copy(file.path);
+      } catch (_) {
+        // Out of space midway: a partial copy is only wasted space.
+        if (await file.exists()) await file.delete();
+        rethrow;
+      }
+    });
+    return file;
+  }
+
   /// Removes the whole project — document and photos.
   Future<void> delete(String id) => _enqueue(() async {
     final dir = await _projectDir(id);
@@ -388,10 +410,28 @@ Map<String, ImageProvider> _decodeImages(
       e.key: FileImage(File('${imagesDir.path}/${e.value}')),
 };
 
+/// Videos whose file is still there. Without it the slot keeps its poster as an
+/// ordinary photo; without the poster ([images]) there is nothing to paint, so
+/// the slot is simply empty.
+Map<String, VideoClip> _decodeVideos(
+  Map<String, dynamic> json,
+  Map<String, ImageProvider> images,
+  Directory imagesDir,
+) => {
+  for (final MapEntry(:key, :value) in json.entries)
+    if (images.containsKey(key) &&
+        File('${imagesDir.path}/${value['file']}').existsSync())
+      key: VideoClip.fromJson(
+        value as Map<String, dynamic>,
+        '${imagesDir.path}/${value['file']}',
+      ),
+};
+
 Map<String, dynamic> _encodeContent(SlotContent c) => {
   'texts': c.texts,
   'images': _encodeImages(c.images),
   'cutouts': _encodeImages(c.cutouts),
+  'videos': {for (final e in c.videos.entries) e.key: e.value.toJson()},
   'offsets': {
     for (final e in c.offsets.entries) e.key: [e.value.dx, e.value.dy],
   },
@@ -421,10 +461,12 @@ Map<String, dynamic> _encodeContent(SlotContent c) => {
 SlotContent _decodeContent(Map<String, dynamic> json, Directory imagesDir) {
   Map<String, dynamic> section(String key) =>
       json[key] as Map<String, dynamic>? ?? const {};
+  final images = _decodeImages(section('images'), imagesDir);
   return SlotContent(
     texts: section('texts').cast<String, String>(),
-    images: _decodeImages(section('images'), imagesDir),
+    images: images,
     cutouts: _decodeImages(section('cutouts'), imagesDir),
+    videos: _decodeVideos(section('videos'), images, imagesDir),
     offsets: {
       for (final e in section('offsets').entries)
         e.key: Offset(

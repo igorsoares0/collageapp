@@ -1,6 +1,6 @@
 # Roadmap — paridade com o SCRL
 
-Estado em **2026-12-29**, sobre o commit `b0d6057`.
+Estado em **2026-12-29**, sobre o commit `c225b54`.
 
 Este arquivo dá o contexto e a ordem das próximas features. **Não é a spec de
 nenhuma delas.** Cada feature ganha a sua spec em `docs/feature-*.md` só quando
@@ -20,7 +20,7 @@ concorrentes do nicho também não têm.
 | # | Feature | Spec | Status |
 |---|---------|------|--------|
 | 1 | Remover fundo da foto | [`feature-remove-bg.md`](feature-remove-bg.md) | concluída |
-| 2 | Vídeo, fase 1: vídeo dentro de um slot, export MP4 por slide | — | a escrever |
+| 2 | Vídeo, fase 1: vídeo dentro de um slot, export MP4 por slide | [`feature-video-f1.md`](feature-video-f1.md) | concluída |
 | 3 | Filtros e ajustes de foto (brilho, contraste, saturação, presets) | — | a escrever |
 | 4 | Texto completo (espaçamento, entrelinha, contorno, sombra, fundo do texto) | — | a escrever |
 | 5 | Fundo de slide em gradiente | — | a escrever |

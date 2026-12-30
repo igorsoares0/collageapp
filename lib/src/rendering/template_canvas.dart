@@ -11,12 +11,15 @@ import 'package:flutter/rendering.dart'
         RenderObjectWithChildMixin,
         RenderProxyBox;
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../model/asset_record.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/video_clip.dart';
 import '../theme.dart';
 import 'frame_assets.dart';
+import 'video_export.dart';
 
 /// Resolves a template fontFamily name into a TextStyle. The default uses
 /// GoogleFonts (runtime download, spec §20); tests inject a plain resolver
@@ -428,6 +431,9 @@ class PanelCanvas extends StatelessWidget {
   final List<double> guideXs;
   final List<double> guideYs;
 
+  /// See [CanvasView.videoMatte].
+  final VideoMatte? videoMatte;
+
   const PanelCanvas({
     super.key,
     required this.panel,
@@ -456,6 +462,7 @@ class PanelCanvas extends StatelessWidget {
     this.exportKey,
     this.guideXs = const [],
     this.guideYs = const [],
+    this.videoMatte,
   });
 
   /// Stack order and visibility honour the user's per-layer overrides
@@ -503,9 +510,11 @@ class PanelCanvas extends StatelessWidget {
                       Positioned.fill(
                         child: ColoredBox(
                           key: const ValueKey('canvas-background'),
-                          color:
-                              content.backgroundFor(panel.id) ??
-                              panel.backgroundColor,
+                          color: _backdrop(
+                            content.backgroundFor(panel.id) ??
+                                panel.backgroundColor,
+                            videoMatte,
+                          ),
                         ),
                       ),
                       for (final layer in visibleLayers)
@@ -528,6 +537,7 @@ class PanelCanvas extends StatelessWidget {
                           selectionLink: selectionLink,
                           onSelectionSize: onSelectionSize,
                           viewScale: viewScale,
+                          videoMatte: videoMatte,
                           selected:
                               layer is ImageLayer &&
                                   layer.slotId == selectedSlotId ||
@@ -696,6 +706,15 @@ class CanvasView extends StatelessWidget {
   final List<double> guideXs;
   final List<double> guideYs;
 
+  /// Marks slots holding a video with its length — their still looks like any
+  /// photo otherwise. Editor-only, and it sits INSIDE the export boundary, so
+  /// the editor turns it off to export.
+  final bool showVideoBadges;
+
+  /// Paints video slots flat for a video export's captures — see [VideoMatte].
+  /// Null is the normal rendering.
+  final VideoMatte? videoMatte;
+
   const CanvasView({
     super.key,
     required this.document,
@@ -723,6 +742,8 @@ class CanvasView extends StatelessWidget {
     this.viewScale = 1.0,
     this.guideXs = const [],
     this.guideYs = const [],
+    this.showVideoBadges = false,
+    this.videoMatte,
   });
 
   /// In the continuous model the list order IS the stack order, so there is no
@@ -762,7 +783,10 @@ class CanvasView extends StatelessWidget {
                           rect: document.slideRect(i),
                           child: ColoredBox(
                             key: ValueKey('slide-background-$i'),
-                            color: document.backgroundFor(i),
+                            color: _backdrop(
+                              document.backgroundFor(i),
+                              videoMatte,
+                            ),
                           ),
                         ),
                       for (final layer in _visibleLayers)
@@ -785,6 +809,8 @@ class CanvasView extends StatelessWidget {
                           selectionLink: selectionLink,
                           onSelectionSize: onSelectionSize,
                           viewScale: viewScale,
+                          showVideoBadges: showVideoBadges,
+                          videoMatte: videoMatte,
                           selected:
                               layer is ImageLayer &&
                                   layer.slotId == selectedSlotId ||
@@ -806,6 +832,12 @@ class CanvasView extends StatelessWidget {
                 ),
               ),
             ),
+            if (videoMatte?.cover case final cover?)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RawImage(image: cover, fit: BoxFit.fill),
+                ),
+              ),
             // Alignment guides float above the artwork but outside the export
             // boundary — visible while dragging, never in the PNG.
             if (guideXs.isNotEmpty || guideYs.isNotEmpty)
@@ -839,6 +871,12 @@ class CanvasView extends StatelessWidget {
     );
   }
 }
+
+/// A background for the matte captures must be opaque: a see-through one would
+/// read as "the video shows here". Black, because that is what a transparent
+/// slide becomes in a video.
+Color _backdrop(Color color, VideoMatte? matte) =>
+    matte == null ? color : Color.alphaBlend(color, const Color(0xFF000000));
 
 /// A window onto ONE slide of a continuous document.
 ///
@@ -1057,6 +1095,10 @@ class _LayerWidget extends StatelessWidget {
   /// See [PanelCanvas.viewScale].
   final double viewScale;
 
+  /// See [CanvasView.showVideoBadges] / [CanvasView.videoMatte].
+  final bool showVideoBadges;
+  final VideoMatte? videoMatte;
+
   const _LayerWidget({
     required this.layer,
     required this.content,
@@ -1076,6 +1118,8 @@ class _LayerWidget extends StatelessWidget {
     this.selectionLink,
     this.onSelectionSize,
     this.viewScale = 1.0,
+    this.showVideoBadges = false,
+    this.videoMatte,
     this.selected = false,
     this.editing = false,
     this.fieldKey,
@@ -1107,6 +1151,8 @@ class _LayerWidget extends StatelessWidget {
             showTemplatePhotos: showTemplatePhotos,
             interactive: onSlotTap != null,
             selected: selected,
+            showVideoBadge: showVideoBadges,
+            videoMatte: videoMatte,
             onPick: onPickImage,
             width: l.width * content.stretchXFor(l.slotId),
             height: l.height * content.stretchYFor(l.slotId),
@@ -1801,9 +1847,7 @@ class _SlotGesturesState extends State<_SlotGestures> {
     _gestureCenter = (_isResizing || _isRotating) ? _centerGlobal() : null;
     if (_isResizing) {
       final center = _gestureCenter;
-      _startDistance = center == null
-          ? null
-          : (startGlobal - center).distance;
+      _startDistance = center == null ? null : (startGlobal - center).distance;
     }
     if (_isRotating) {
       final center = _gestureCenter;
@@ -2305,6 +2349,10 @@ class _ImageSlot extends StatelessWidget {
   /// See [PanelCanvas.showTemplatePhotos].
   final bool showTemplatePhotos;
 
+  /// See [CanvasView.showVideoBadges] / [CanvasView.videoMatte].
+  final bool showVideoBadge;
+  final VideoMatte? videoMatte;
+
   const _ImageSlot({
     required this.layer,
     required this.content,
@@ -2312,6 +2360,8 @@ class _ImageSlot extends StatelessWidget {
     this.showTemplatePhotos = false,
     this.interactive = false,
     this.selected = false,
+    this.showVideoBadge = false,
+    this.videoMatte,
     this.onPick,
     this.width,
     this.height,
@@ -2368,6 +2418,15 @@ class _ImageSlot extends StatelessWidget {
   /// when unframed, or the frame's window when framed. The user's photo always
   /// wins; the designer's sample photo fills in only where the canvas opted in.
   Widget _photo(double w, double h, VoidCallback? pick) {
+    final video = content.videoFor(layer.slotId);
+    final matte = videoMatte;
+    if (video != null && matte != null) {
+      return SizedBox(
+        width: w,
+        height: h,
+        child: ColoredBox(key: matte.boxes[layer.slotId], color: matte.color),
+      );
+    }
     final image =
         content.displayImageFor(layer.slotId) ??
         (showTemplatePhotos
@@ -2377,6 +2436,20 @@ class _ImageSlot extends StatelessWidget {
       return Stack(
         children: [
           Image(image: image, width: w, height: h, fit: BoxFit.cover),
+          if (video != null && showVideoBadge)
+            Positioned(
+              // Clear of rounded corners, which would clip it.
+              left: layer.borderRadius * .3,
+              bottom: layer.borderRadius * .3,
+              child: IgnorePointer(
+                child: _VideoBadge(
+                  clip: video,
+                  // A handful of screen pixels at the editor's fit, less on
+                  // a slot too small to spare them.
+                  height: math.min(64, math.min(w, h) * .3),
+                ),
+              ),
+            ),
           // A filled image is replaced by tapping the overlay icon (only while
           // selected); a tap anywhere else just moves it.
           if (selected && pick != null)
@@ -2396,6 +2469,46 @@ class _ImageSlot extends StatelessWidget {
       child: _SlotPlaceholder(slotId: layer.slotId, onPick: pick),
     );
   }
+}
+
+/// "This is a video, and this long": a play glyph and the clip's length in the
+/// slot's corner. In template units, like [_SlotPlaceholder].
+class _VideoBadge extends StatelessWidget {
+  final VideoClip clip;
+  final double height;
+
+  const _VideoBadge({required this.clip, required this.height});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('video-badge'),
+    height: height,
+    padding: EdgeInsets.symmetric(horizontal: height * .25),
+    color: context.colors.paper.withValues(alpha: .9),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Symbols.play_arrow,
+          fill: 1,
+          size: height * .65,
+          color: context.colors.ink,
+        ),
+        SizedBox(width: height * .1),
+        Text(
+          formatClock(clip.clipMs),
+          style: AppFonts.sans(
+            TextStyle(
+              color: context.colors.ink,
+              fontSize: height * .5,
+              fontWeight: FontWeight.w600,
+              height: 1,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A photo grid: tiles its box into fixed cells (from the layer's fraction
@@ -3052,7 +3165,11 @@ class _TextSlot extends StatelessWidget {
     // paragraph inside the model box so the glyphs never move.
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: wrapWidth ?? layer.width),
-      child: Text(_textSlotData(layer, content), style: style, textAlign: align),
+      child: Text(
+        _textSlotData(layer, content),
+        style: style,
+        textAlign: align,
+      ),
     );
   }
 }
@@ -3144,7 +3261,8 @@ double textMaxEdgeFactor(
         : null,
     textWidthBasis: defaults.textWidthBasis,
     textHeightBehavior:
-        defaults.textHeightBehavior ?? DefaultTextHeightBehavior.maybeOf(context),
+        defaults.textHeightBehavior ??
+        DefaultTextHeightBehavior.maybeOf(context),
   );
   try {
     final wrap = layer.width * content.stretchXFor(layer.slotId);

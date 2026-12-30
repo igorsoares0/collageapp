@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'template.dart';
+import 'video_clip.dart';
 
 /// The user's tweaks to a grid layer (keyed by the grid's layer id). The
 /// template is immutable, so a resized gutter / rounded corner / dragged
@@ -63,6 +64,10 @@ class SlotContent {
   /// Background-removed versions of [images], keyed by slot id. The original
   /// always stays in [images]; what paints is [displayImageFor].
   final Map<String, ImageProvider> cutouts;
+
+  /// Videos, keyed by slot id. A slot in here also has an entry in [images]:
+  /// the video's still (see [VideoClip]), which is what the canvas paints.
+  final Map<String, VideoClip> videos;
   final Map<String, Offset> offsets;
   final Map<String, double> scales;
 
@@ -119,6 +124,7 @@ class SlotContent {
     this.texts = const {},
     this.images = const {},
     this.cutouts = const {},
+    this.videos = const {},
     this.offsets = const {},
     this.scales = const {},
     this.stretchX = const {},
@@ -146,6 +152,10 @@ class SlotContent {
   /// original photo.
   ImageProvider? displayImageFor(String slotId) =>
       cutouts[slotId] ?? images[slotId];
+
+  VideoClip? videoFor(String slotId) => videos[slotId];
+  bool hasVideo(String slotId) => videos.containsKey(slotId);
+
   Offset offsetFor(String slotId) => offsets[slotId] ?? Offset.zero;
   double scaleFor(String slotId) => scales[slotId] ?? 1.0;
   double stretchXFor(String slotId) => stretchX[slotId] ?? 1.0;
@@ -222,10 +232,12 @@ class SlotContent {
   SlotContent withText(String slotId, String value) =>
       _copy(texts: {...texts, slotId: value});
 
-  /// Puts a photo in [slotId], dropping the previous photo's cutout.
+  /// Puts a photo in [slotId], dropping the previous photo's cutout (or the
+  /// video it replaces).
   SlotContent withImage(String slotId, ImageProvider value) => _copy(
     images: {...images, slotId: value},
-    cutouts: _cutoutsWithout(slotId),
+    cutouts: _without(cutouts, slotId),
+    videos: _without(videos, slotId),
   );
 
   SlotContent withCutout(String slotId, ImageProvider value) =>
@@ -233,10 +245,37 @@ class SlotContent {
 
   /// Back to the original photo.
   SlotContent withoutCutout(String slotId) =>
-      _copy(cutouts: _cutoutsWithout(slotId));
+      _copy(cutouts: _without(cutouts, slotId));
 
-  Map<String, ImageProvider> _cutoutsWithout(String slotId) => {
-    for (final e in cutouts.entries)
+  /// Puts a video in [slotId]. [poster] is its frame at the trim start.
+  SlotContent withVideo(String slotId, VideoClip clip, ImageProvider poster) =>
+      _copy(
+        images: {...images, slotId: poster},
+        cutouts: _without(cutouts, slotId),
+        videos: {...videos, slotId: clip},
+      );
+
+  /// Another stretch of the video in [slotId], with the [poster] it starts on.
+  SlotContent withVideoTrim(
+    String slotId,
+    int startMs,
+    int endMs,
+    ImageProvider poster,
+  ) => withVideo(
+    slotId,
+    videos[slotId]!.copyWith(trimStartMs: startMs, trimEndMs: endMs),
+    poster,
+  );
+
+  SlotContent withVideoMuted(String slotId, bool muted) => _copy(
+    videos: {
+      ...videos,
+      slotId: videos[slotId]!.copyWith(muted: muted),
+    },
+  );
+
+  static Map<String, T> _without<T>(Map<String, T> map, String slotId) => {
+    for (final e in map.entries)
       if (e.key != slotId) e.key: e.value,
   };
 
@@ -371,6 +410,7 @@ class SlotContent {
     texts: texts,
     images: images,
     cutouts: cutouts,
+    videos: videos,
     offsets: offsets,
     scales: scales,
     stretchX: stretchX,
@@ -390,6 +430,7 @@ class SlotContent {
     Map<String, String>? texts,
     Map<String, ImageProvider>? images,
     Map<String, ImageProvider>? cutouts,
+    Map<String, VideoClip>? videos,
     Map<String, Offset>? offsets,
     Map<String, double>? scales,
     Map<String, double>? stretchX,
@@ -409,6 +450,7 @@ class SlotContent {
     texts: texts ?? this.texts,
     images: images ?? this.images,
     cutouts: cutouts ?? this.cutouts,
+    videos: videos ?? this.videos,
     offsets: offsets ?? this.offsets,
     scales: scales ?? this.scales,
     stretchX: stretchX ?? this.stretchX,

@@ -126,20 +126,8 @@ Stream<Uint8List> encodeSlices(
   DocumentRaster raster,
   Document document,
 ) async* {
-  final ratio = raster.ratio;
   for (var i = 0; i < document.slideCount; i++) {
-    final rect = document.slideRect(i);
-    // Crop rects live in the CAPTURED image's pixel space, so they scale by
-    // the same ratio the capture used.
-    final slice = await capturePngRegion(
-      raster.image,
-      Rect.fromLTWH(
-        rect.left * ratio,
-        rect.top * ratio,
-        rect.width * ratio,
-        rect.height * ratio,
-      ),
-    );
+    final slice = await cropSlide(raster, document, i);
     try {
       final bytes = await slice.toByteData(format: ui.ImageByteFormat.png);
       yield bytes!.buffer.asUint8List();
@@ -147,4 +135,21 @@ Stream<Uint8List> encodeSlices(
       slice.dispose();
     }
   }
+}
+
+/// Slide [i] cut out of [raster]; the caller disposes it. Crop rects live in
+/// the CAPTURED image's pixel space, so they scale by the same ratio the
+/// capture used.
+Future<ui.Image> cropSlide(DocumentRaster raster, Document document, int i) {
+  final rect = document.slideRect(i);
+  final ratio = raster.ratio;
+  return capturePngRegion(
+    raster.image,
+    Rect.fromLTWH(
+      rect.left * ratio,
+      rect.top * ratio,
+      rect.width * ratio,
+      rect.height * ratio,
+    ),
+  );
 }
