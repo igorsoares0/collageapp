@@ -107,7 +107,9 @@ void main() {
     final rect = tester.getRect(
       find.byKey(ValueKey('slide-background-$slide')),
     );
-    await tester.tapAt(rect.center + Offset(rect.width * -.2, rect.width * .2));
+    await tester.tapAt(
+      rect.center + Offset(rect.width * -.2, -rect.width * .2),
+    );
     await tester.pumpAndSettle();
   }
 

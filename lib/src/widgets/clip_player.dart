@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
@@ -28,6 +29,12 @@ class ClipPlayer extends StatefulWidget {
   /// dragged). Back to null resumes from [startMs].
   final int? scrubMs;
 
+  /// Stopped where it is, by the user.
+  final bool paused;
+
+  /// Stopped while true, without a rebuild: a finger is moving things around.
+  final ValueListenable<bool>? hold;
+
   const ClipPlayer({
     super.key,
     required this.path,
@@ -38,6 +45,8 @@ class ClipPlayer extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.adjust,
     this.scrubMs,
+    this.paused = false,
+    this.hold,
   });
 
   @override
@@ -54,11 +63,16 @@ class _ClipPlayerState extends State<ClipPlayer> {
   int? _seekTarget;
   bool _seeking = false;
 
-  bool get _playing => _onScreen && widget.scrubMs == null;
+  bool get _playing =>
+      _onScreen &&
+      widget.scrubMs == null &&
+      !widget.paused &&
+      !(widget.hold?.value ?? false);
 
   @override
   void initState() {
     super.initState();
+    widget.hold?.addListener(_applyPlayback);
     _open();
   }
 
@@ -76,6 +90,10 @@ class _ClipPlayerState extends State<ClipPlayer> {
   @override
   void didUpdateWidget(ClipPlayer old) {
     super.didUpdateWidget(old);
+    if (old.hold != widget.hold) {
+      old.hold?.removeListener(_applyPlayback);
+      widget.hold?.addListener(_applyPlayback);
+    }
     if (old.path != widget.path) {
       _close();
       _open();
@@ -88,11 +106,15 @@ class _ClipPlayerState extends State<ClipPlayer> {
     } else if (old.scrubMs != null || old.startMs != widget.startMs) {
       _seek(widget.startMs);
     }
-    if ((scrub == null) != (old.scrubMs == null)) _applyPlayback();
+    if ((scrub == null) != (old.scrubMs == null) ||
+        old.paused != widget.paused) {
+      _applyPlayback();
+    }
   }
 
   @override
   void dispose() {
+    widget.hold?.removeListener(_applyPlayback);
     _close();
     super.dispose();
   }

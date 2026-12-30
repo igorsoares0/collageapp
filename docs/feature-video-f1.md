@@ -129,11 +129,14 @@ Dependência nova: `video_player` (oficial).
 
 - **No canvas do editor**, o slot com vídeo mostra o **poster** (já vem de
   graça, porque o poster está em `images`) com um selo pequeno de vídeo e a
-  duração do trecho (ex.: "0:12") num canto. Nada toca no canvas. Vários
-  players ao mesmo tempo num canvas com zoom pesariam demais.
+  duração do trecho (ex.: "0:12") num canto. Por cima dele toca **um vídeo por
+  vez**, em loop: o selecionado ou, sem seleção, o do slide no centro da tela.
+  Vários players ao mesmo tempo num canvas com zoom pesariam demais.
+- O selo é o **play/pause**. Pausar vale para todos os vídeos, até dar play de
+  novo. O vídeo também espera enquanto algo é arrastado e fecha no export.
 - **Quando o slot com vídeo está selecionado**, a miniatura da barra de contexto
-  toca o trecho em loop, sem som (ou com som, se o usuário tocar no botão de
-  som).
+  também é play/pause (as alças cobrem o selo), e o som toca se o usuário tocar
+  no botão de som.
 - **Na tela de trim**, um player maior.
 - **Na tela de export**, os slides que viraram MP4 tocam em loop no lugar da
   imagem.

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collageapp/src/api/project_store.dart';
 import 'package:collageapp/src/api/video_service.dart';
 import 'package:collageapp/src/model/slot_content.dart';
@@ -8,6 +10,7 @@ import 'package:collageapp/src/screens/export_screen.dart';
 import 'package:collageapp/src/screens/paywall_screen.dart';
 import 'package:collageapp/src/screens/template_screen.dart';
 import 'package:collageapp/src/screens/trim_screen.dart';
+import 'package:collageapp/src/widgets/clip_player.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
@@ -84,12 +87,13 @@ void main() {
       )
       .document;
 
-  /// Off-centre: an empty slot's centre is its pick target.
+  /// Off-centre: an empty slot's centre is its pick target, and a video's
+  /// badge is at the bottom.
   Future<void> selectSlot(WidgetTester tester, {int slide = 0}) async {
     final rect = tester.getRect(
       find.byKey(ValueKey('slide-background-$slide')),
     );
-    await tester.tapAt(rect.center + Offset(rect.width * .2, rect.width * .2));
+    await tester.tapAt(rect.center + Offset(rect.width * .2, -rect.width * .2));
     await tester.pumpAndSettle();
   }
 
@@ -299,10 +303,11 @@ void main() {
           clipOf('/v/a.mp4', trimStartMs: 5000, trimEndMs: 12000),
         ),
       );
-      expect(player.live, isEmpty, reason: 'nothing plays on the canvas');
-      await selectSlot(tester);
       final playback = player.live.single;
       expect(playback.playing, isTrue);
+      // Selecting it neither restarts it nor opens a second player.
+      await selectSlot(tester);
+      expect(player.live.single, same(playback));
       expect(playback.volume, 0);
       expect(playback.seeks, [5000]);
 
@@ -319,14 +324,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(playback.volume, 1);
 
+      // Only the selected one is heard.
       await tester.tap(find.byTooltip('Done'));
       await tester.pumpAndSettle();
-      // The plugin lets go of a player in real async time.
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump();
-      expect(player.live, isEmpty);
+      expect(player.live.single, same(playback));
+      expect(playback.playing, isTrue);
+      expect(playback.volume, 0);
     });
 
     testWidgets('a free user sees PRO and meets the paywall', (tester) async {
@@ -465,6 +468,237 @@ void main() {
       find.descendant(of: badge, matching: find.text('0:12')),
       findsOneWidget,
     );
+  });
+
+  group('on the canvas', () {
+    SlotContent videosOn(List<int> slides) => slides.fold(
+      const SlotContent(),
+      (content, i) => content.withVideo(
+        'slot_${i + 1}',
+        clipOf('/v/$i.mp4'),
+        MemoryImage(png()),
+      ),
+    );
+
+    /// The one playing, once the plugin let go of the others (real async time).
+    Future<String?> playing(WidgetTester tester) async {
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+      final live = player.live.toList();
+      if (live.isEmpty) return null;
+      expect(live.single.playing, isTrue);
+      return Uri.parse(live.single.uri).pathSegments.last;
+    }
+
+    final inSlot = find.descendant(
+      of: find.byWidgetPredicate((w) => w is CanvasView && w.exportKey != null),
+      matching: find.byType(ClipPlayer),
+    );
+
+    testWidgets('only the video of the slide in view plays, in its slot', (
+      tester,
+    ) async {
+      await pumpEditor(tester, content: videosOn([0, 2]), slides: 3);
+      expect(await playing(tester), '0.mp4');
+      final slide = tester.getRect(
+        find.byKey(const ValueKey('slide-background-0')),
+      );
+      final box = tester.getRect(inSlot);
+      expect(box.center.dx, closeTo(slide.center.dx, .5));
+      expect(box.width, closeTo(slide.width / 2, .5));
+
+      await tester.tap(find.byKey(const ValueKey('panel-dot-1')));
+      expect(await playing(tester), isNull, reason: 'no video there');
+      await tester.tap(find.byKey(const ValueKey('panel-dot-2')));
+      expect(await playing(tester), '2.mp4');
+    });
+
+    testWidgets('panning there does it too, once it settles', (tester) async {
+      await pumpEditor(tester, content: videosOn([0, 1]), slides: 2);
+      final centre = tester.getCenter(
+        find.byKey(const ValueKey('slide-background-0')),
+      );
+      final gesture = await tester.startGesture(centre);
+      for (var i = 0; i < 10; i++) {
+        await gesture.moveBy(const Offset(-40, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(player.players, hasLength(1), reason: 'still on the way');
+      await gesture.up();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(await playing(tester), '1.mp4');
+    });
+
+    final badge = find.byKey(const ValueKey('video-toggle'));
+
+    testWidgets('its badge pauses it where it is, and plays it again', (
+      tester,
+    ) async {
+      await pumpEditor(tester, content: videosOn([0]));
+      final playback = player.live.single;
+      expect(
+        find.descendant(of: badge, matching: find.byIcon(Symbols.pause)),
+        findsOneWidget,
+      );
+      await tester.tap(badge);
+      await tester.pumpAndSettle();
+      expect(playback.playing, isFalse);
+      expect(player.live.single, same(playback));
+      expect(playback.seeks, [0], reason: 'the frame it stopped at stays');
+      expect(
+        find.descendant(of: badge, matching: find.byIcon(Symbols.play_arrow)),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('bar-video-slot_1')), findsNothing);
+
+      await tester.tap(badge);
+      await tester.pumpAndSettle();
+      expect(playback.playing, isTrue);
+      expect(playback.seeks, [0]);
+    });
+
+    testWidgets('selected, the picture in the bar does it', (tester) async {
+      await pumpEditor(tester, content: videosOn([0]));
+      await selectSlot(tester);
+      final toggle = find.byKey(const ValueKey('video-bar-toggle'));
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(player.live.single.playing, isFalse);
+      // Paused is paused, selected or not.
+      await tester.tap(find.byTooltip('Done'));
+      await tester.pumpAndSettle();
+      expect(player.live.single.playing, isFalse);
+      await selectSlot(tester);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(player.live.single.playing, isTrue);
+    });
+
+    testWidgets('paused, the other slides\' stay still too', (tester) async {
+      await pumpEditor(tester, content: videosOn([0, 1]), slides: 2);
+      await tester.tap(badge.first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('panel-dot-1')));
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+      expect(player.live.single.uri, endsWith('1.mp4'));
+      expect(player.live.single.playing, isFalse);
+    });
+
+    testWidgets('the badge of another slide in view gives it the turn', (
+      tester,
+    ) async {
+      await pumpEditor(tester, content: videosOn([0, 1]), slides: 2);
+      // Wide enough for both slides.
+      tester.view.physicalSize = const Size(1400, 960);
+      await tester.pumpAndSettle();
+      expect(await playing(tester), '0.mp4');
+      await selectSlot(tester);
+      final other = tester.getRect(badge.last);
+      await tester.tapAt(other.bottomLeft + const Offset(8, -8));
+      expect(await playing(tester), '1.mp4');
+    });
+
+    testWidgets('waits while something moves, not for a tap or a slider', (
+      tester,
+    ) async {
+      await pumpEditor(tester, content: videosOn([0]));
+      final playback = player.live.single;
+      final slide = tester.getRect(
+        find.byKey(const ValueKey('slide-background-0')),
+      );
+      // Panning with one finger, then a second one.
+      final one = await tester.startGesture(
+        slide.topLeft + const Offset(20, 20),
+      );
+      await tester.pump();
+      expect(playback.playing, isTrue);
+      await one.moveBy(const Offset(-30, 0));
+      await tester.pump();
+      expect(playback.playing, isFalse);
+      final two = await tester.startGesture(
+        slide.topRight + const Offset(-20, 20),
+        pointer: 7,
+      );
+      await one.up();
+      await tester.pump();
+      expect(playback.playing, isFalse, reason: 'one finger is still there');
+      await two.up();
+      await tester.pumpAndSettle();
+      expect(playback.playing, isTrue);
+
+      // Dragging the video itself.
+      await selectSlot(tester);
+      final drag = await tester.startGesture(slide.center);
+      await drag.moveBy(const Offset(0, 30));
+      await tester.pump();
+      expect(playback.playing, isFalse);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(playback.playing, isTrue);
+      expect(playback.seeks, [0], reason: 'goes on, not over');
+    });
+
+    testWidgets('paused by hand, a drag does not set it off', (tester) async {
+      await pumpEditor(tester, content: videosOn([0]));
+      await tester.tap(badge);
+      await tester.pumpAndSettle();
+      await selectSlot(tester);
+      await tester.dragFrom(
+        tester.getCenter(find.byKey(const ValueKey('slide-background-0'))),
+        const Offset(0, 40),
+      );
+      await tester.pumpAndSettle();
+      expect(player.live.single.playing, isFalse);
+    });
+
+    testWidgets('less motion: it waits to be selected', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpEditor(tester, content: videosOn([0]));
+      expect(await playing(tester), isNull);
+      await selectSlot(tester);
+      expect(await playing(tester), '0.mp4');
+    });
+
+    testWidgets('never in the export: neither its pictures nor its time', (
+      tester,
+    ) async {
+      final exported = Completer<String?>();
+      service.onExport = (_, _) => exported.future;
+      await pumpEditor(tester, content: videosOn([0]));
+      // Room for the export screen in the test font.
+      tester.view.physicalSize = const Size(900, 960);
+      await tester.pumpAndSettle();
+      expect(inSlot, findsOneWidget);
+      await tester.tap(find.text('Export'));
+      await tester.pump();
+      expect(inSlot, findsNothing, reason: 'before the canvas is captured');
+      for (var i = 0; i < 150 && service.jobs.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(service.jobs, hasLength(1));
+      expect(player.live, isEmpty, reason: 'the encoder has the phone');
+
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pumpAndSettle();
+      expect(await playing(tester), '0.mp4');
+      exported.complete(null);
+      await tester.pumpAndSettle();
+    });
   });
 
   group('export refuses', () {

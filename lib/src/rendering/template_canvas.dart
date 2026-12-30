@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 // `show`: a bare import would clash with the app's own model `Layer`.
 import 'package:flutter/rendering.dart'
@@ -23,6 +24,7 @@ import '../model/video_clip.dart';
 import '../theme.dart';
 import 'adjusted.dart';
 import 'frame_assets.dart';
+import '../widgets/clip_player.dart';
 import 'video_export.dart';
 
 /// Resolves a template fontFamily name into a TextStyle. The default uses
@@ -716,6 +718,14 @@ class CanvasView extends StatelessWidget {
   /// the editor turns it off to export.
   final bool showVideoBadges;
 
+  /// The one video that plays, in its slot; the others show their still. Like
+  /// the badges, the editor turns it off to export.
+  final PlayingVideo? playing;
+
+  /// A tap on a video's badge: play it, or pause it. Null makes the badges
+  /// plain labels.
+  final ValueChanged<String>? onVideoToggle;
+
   /// Paints video slots flat for a video export's captures — see [VideoMatte].
   /// Null is the normal rendering.
   final VideoMatte? videoMatte;
@@ -748,6 +758,8 @@ class CanvasView extends StatelessWidget {
     this.guideXs = const [],
     this.guideYs = const [],
     this.showVideoBadges = false,
+    this.playing,
+    this.onVideoToggle,
     this.videoMatte,
   });
 
@@ -825,6 +837,8 @@ class CanvasView extends StatelessWidget {
                           onSelectionSize: onSelectionSize,
                           viewScale: viewScale,
                           showVideoBadges: showVideoBadges,
+                          playing: playing,
+                          onVideoToggle: onVideoToggle,
                           videoMatte: videoMatte,
                           selected:
                               layer is ImageLayer &&
@@ -1139,6 +1153,8 @@ class _LayerWidget extends StatelessWidget {
 
   /// See [CanvasView.showVideoBadges] / [CanvasView.videoMatte].
   final bool showVideoBadges;
+  final PlayingVideo? playing;
+  final ValueChanged<String>? onVideoToggle;
   final VideoMatte? videoMatte;
 
   const _LayerWidget({
@@ -1161,6 +1177,8 @@ class _LayerWidget extends StatelessWidget {
     this.onSelectionSize,
     this.viewScale = 1.0,
     this.showVideoBadges = false,
+    this.playing,
+    this.onVideoToggle,
     this.videoMatte,
     this.selected = false,
     this.editing = false,
@@ -1194,6 +1212,8 @@ class _LayerWidget extends StatelessWidget {
             interactive: onSlotTap != null,
             selected: selected,
             showVideoBadge: showVideoBadges,
+            playing: playing?.slotId == l.slotId ? playing : null,
+            onVideoToggle: onVideoToggle,
             videoMatte: videoMatte,
             onPick: onPickImage,
             width: l.width * content.stretchXFor(l.slotId),
@@ -2395,6 +2415,10 @@ class _ImageSlot extends StatelessWidget {
   final bool showVideoBadge;
   final VideoMatte? videoMatte;
 
+  /// Set when this slot's video is the one playing.
+  final PlayingVideo? playing;
+  final ValueChanged<String>? onVideoToggle;
+
   const _ImageSlot({
     required this.layer,
     required this.content,
@@ -2404,6 +2428,8 @@ class _ImageSlot extends StatelessWidget {
     this.selected = false,
     this.showVideoBadge = false,
     this.videoMatte,
+    this.playing,
+    this.onVideoToggle,
     this.onPick,
     this.width,
     this.height,
@@ -2486,18 +2512,38 @@ class _ImageSlot extends StatelessWidget {
             adjust: own == null ? null : content.adjustFor(layer.slotId),
             child: Image(image: image, width: w, height: h, fit: BoxFit.cover),
           ),
+          // Over the still, which shows until the video does.
+          if ((video, playing) case (final video?, final playing?))
+            SizedBox(
+              width: w,
+              height: h,
+              child: ClipPlayer(
+                key: playing.playerKey,
+                path: video.path,
+                startMs: video.trimStartMs,
+                endMs: video.trimEndMs,
+                audible: playing.audible,
+                paused: playing.paused,
+                hold: playing.hold,
+                adjust: content.adjustFor(layer.slotId),
+              ),
+            ),
           if (video != null && showVideoBadge)
             Positioned(
               // Clear of rounded corners, which would clip it.
               left: layer.borderRadius * .3,
               bottom: layer.borderRadius * .3,
-              child: IgnorePointer(
-                child: _VideoBadge(
-                  clip: video,
-                  // A handful of screen pixels at the editor's fit, less on
-                  // a slot too small to spare them.
-                  height: math.min(64, math.min(w, h) * .3),
-                ),
+              child: _VideoBadge(
+                clip: video,
+                // A handful of screen pixels at the editor's fit, less on
+                // a slot too small to spare them.
+                height: math.min(64, math.min(w, h) * .3),
+                // The rest of the slot is for selecting it.
+                reach: (math.min(w, h) * .2 - 16).clamp(0, 48),
+                playing: playing != null && !playing!.paused,
+                onTap: onVideoToggle == null
+                    ? null
+                    : () => onVideoToggle!(layer.slotId),
               ),
             ),
           // A filled image is replaced by tapping the overlay icon (only while
@@ -2521,16 +2567,60 @@ class _ImageSlot extends StatelessWidget {
   }
 }
 
-/// "This is a video, and this long": a play glyph and the clip's length in the
-/// slot's corner. In template units, like [_SlotPlaceholder].
+/// The video of [slotId], playing in its slot. [playerKey] keeps the player
+/// itself going while the slot is wrapped and unwrapped around it (selected,
+/// deselected).
+///
+/// [paused] and [hold] are [ClipPlayer]'s.
+typedef PlayingVideo = ({
+  String slotId,
+  GlobalKey playerKey,
+  bool audible,
+  bool paused,
+  ValueListenable<bool> hold,
+});
+
+/// "This is a video, and this long": the clip's length in the slot's corner,
+/// beside what a tap there does: play, or pause. In template units, like
+/// [_SlotPlaceholder].
 class _VideoBadge extends StatelessWidget {
   final VideoClip clip;
   final double height;
 
-  const _VideoBadge({required this.clip, required this.height});
+  /// How far around it a tap still counts: a finger needs more than it shows.
+  /// Up and to the right; the slot ends on the other two sides.
+  final double reach;
+  final bool playing;
+  final VoidCallback? onTap;
+
+  const _VideoBadge({
+    required this.clip,
+    required this.height,
+    required this.reach,
+    required this.playing,
+    required this.onTap,
+  });
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) {
+    final onTap = this.onTap;
+    if (onTap == null) return IgnorePointer(child: _label(context));
+    return Semantics(
+      button: true,
+      label: playing ? 'Pause video' : 'Play video',
+      child: GestureDetector(
+        key: const ValueKey('video-toggle'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.only(top: reach, right: reach),
+          child: _label(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _label(BuildContext context) => Container(
     key: const ValueKey('video-badge'),
     height: height,
     padding: EdgeInsets.symmetric(horizontal: height * .25),
@@ -2539,7 +2629,7 @@ class _VideoBadge extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
-          Symbols.play_arrow,
+          playing ? Symbols.pause : Symbols.play_arrow,
           fill: 1,
           size: height * .65,
           color: context.colors.ink,

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
@@ -37,7 +38,6 @@ import 'paywall_screen.dart';
 import 'trim_screen.dart';
 import '../widgets/adjust_panel.dart';
 import '../widgets/background_bar.dart';
-import '../widgets/clip_player.dart';
 import '../widgets/editor_toolbar.dart';
 import '../widgets/grid_style_bar.dart';
 import '../widgets/insert_sheets.dart';
@@ -152,9 +152,29 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// A picked video is being read and copied into the project.
   bool _addingVideo = false;
 
-  /// The context bar's preview plays with sound: only after the user turned
-  /// the sound on right there. Selecting a video never makes noise by itself.
+  /// The selected video plays with sound: only after the user turned the sound
+  /// on right there. Selecting a video never makes noise by itself.
   bool _previewAudible = false;
+
+  /// The canvas plays one video: see [_playing].
+  final GlobalKey _playerKey = GlobalKey();
+
+  /// Whether videos play on the canvas, once the user said so. Null: they do,
+  /// unless the phone asks for less motion; then only the selected one.
+  bool? _videosPlay;
+
+  /// Fingers on the canvas and where each came down; [_canvasHeld] while they
+  /// move something, or the canvas itself.
+  final Map<int, Offset> _canvasTouches = {};
+  final ValueNotifier<bool> _canvasHeld = ValueNotifier(false);
+
+  /// The slide in the middle of the viewport, once panning has settled on it.
+  int _slideOnScreen = 0;
+  Timer? _settleTimer;
+
+  /// The export screen is on top: the canvas lets go of its video, as decoding
+  /// is what the export needs most.
+  bool _exportOpen = false;
 
   /// Set while the export photographs the canvas for its videos.
   VideoMatte? _matte;
@@ -658,6 +678,87 @@ class _TemplateScreenState extends State<TemplateScreen>
     final layer = _selectionLayer();
     if (layer != null) return _doc.slideOf(layer);
     return _lastTouchedSlide.clamp(0, _doc.slideCount - 1);
+  }
+
+  /// The video that plays on the canvas: the selected one, else the one on the
+  /// slide in view. Never two, however many the document holds: each takes a
+  /// decoder, and phones have few.
+  PlayingVideo? get _playing {
+    if (_exporting || _exportOpen) return null;
+    final slide = math.min(_slideOnScreen, _doc.slideCount - 1);
+    // Nothing moves by itself for whoever asked for less motion. Paused, the
+    // player stays: it holds the frame it stopped at.
+    final byItself =
+        _videosPlay != null || !MediaQuery.disableAnimationsOf(context);
+    PlacedVideo? video;
+    for (final v in placedVideos(_doc, _content)) {
+      if (v.layer.slotId == _selectedSlot) {
+        video = v;
+        break;
+      }
+      if (v.slide == slide && byItself) {
+        video ??= v;
+      }
+    }
+    if (video == null) return null;
+    final slotId = video.layer.slotId;
+    return (
+      slotId: slotId,
+      playerKey: _playerKey,
+      paused: _videosPlay == false,
+      hold: _canvasHeld,
+      audible: _previewAudible && slotId == _selectedSlot && !video.clip.muted,
+    );
+  }
+
+  /// The play/pause of [slotId]'s video, on its badge and in its bar.
+  void _toggleVideo(String slotId) {
+    final playing = _playing;
+    if (playing?.slotId == slotId) {
+      setState(() => _videosPlay = playing!.paused);
+      return;
+    }
+    // Another slide's, peeking in: that one from now on.
+    final video = placedVideos(
+      _doc,
+      _content,
+    ).where((v) => v.layer.slotId == slotId).firstOrNull;
+    if (video == null) return;
+    _settleTimer?.cancel();
+    setState(() {
+      _videosPlay = true;
+      _slideOnScreen = video.slide;
+      // A selected video would keep the turn.
+      if (_content.videoFor(_selectedSlot ?? '') != null) _selectedSlot = null;
+    });
+  }
+
+  void _onCanvasMove(PointerMoveEvent event) {
+    final from = _canvasTouches[event.pointer];
+    if (from != null && (event.position - from).distance > kTouchSlop) {
+      _canvasHeld.value = true;
+    }
+  }
+
+  void _onCanvasUp(PointerEvent event) {
+    _canvasTouches.remove(event.pointer);
+    if (_canvasTouches.isEmpty) _canvasHeld.value = false;
+  }
+
+  /// Follows the pan: which slide the viewport's middle is on. Not on the way
+  /// there, or a fling would open a video per slide it flies over.
+  void _trackSlideOnScreen() {
+    _settleTimer?.cancel();
+    _settleTimer = null;
+    if (_document == null || _panelWidth == 0) return;
+    final count = _doc.slideCount;
+    final pad = math.max(16.0, (_viewportWidth - _panelWidth * count) / 2);
+    final x = _zoom.toScene(Offset(_viewportWidth / 2, 0)).dx - pad;
+    final slide = (x / _panelWidth).floor().clamp(0, count - 1);
+    if (slide == _slideOnScreen) return;
+    _settleTimer = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) setState(() => _slideOnScreen = slide);
+    });
   }
 
   /// The layer behind the current selection, if any.
@@ -1330,6 +1431,8 @@ class _TemplateScreenState extends State<TemplateScreen>
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _settleTimer?.cancel();
+    _canvasHeld.dispose();
     WidgetsBinding.instance.removeObserver(this);
     // Leaving the editor: flush unsaved content, then drop photo files only
     // the (now dead) undo history still referenced. Both are queued on the
@@ -1372,6 +1475,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   // Flip the pan-axis lock only when crossing the 1x threshold (not on every
   // pan/zoom frame), so a sideways drag at 1x can't drift vertically.
   void _onZoomChange() {
+    _trackSlideOnScreen();
     final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.01;
     if (zoomed != _isZoomed && mounted) {
       setState(() => _isZoomed = zoomed);
@@ -1790,6 +1894,9 @@ class _TemplateScreenState extends State<TemplateScreen>
     final maxTx = (stripWidth - viewportWidth).clamp(0.0, double.infinity);
     final tx = (index * panelWidth).clamp(0.0, maxTx);
     _zoom.value = Matrix4.identity()..setTranslationRaw(-tx, 0, 0);
+    // Asked for by name: right away, and even where it can't be centred.
+    _settleTimer?.cancel();
+    setState(() => _slideOnScreen = index);
   }
 
   /// The contextual bar's Done: deselect and return the bottom strip to the
@@ -1915,6 +2022,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       if (videos.isNotEmpty) {
         videoSlides.addAll(await _captureVideoSlides(videos, raster));
       }
+      _exportOpen = true;
     } catch (e) {
       raster?.dispose();
       if (mounted) showLayerMessage(context, 'Export failed: $e');
@@ -1952,6 +2060,7 @@ class _TemplateScreenState extends State<TemplateScreen>
         ),
       ),
     );
+    if (mounted) setState(() => _exportOpen = false);
   }
 
   /// Photographs the slides holding [videos] over white and over black, and
@@ -2089,8 +2198,8 @@ class _TemplateScreenState extends State<TemplateScreen>
     );
   }
 
-  /// The contextual bar of a slot holding a video: what it is, playing, plus
-  /// replace, trim and sound. Same height as the photo's.
+  /// The contextual bar of a slot holding a video: its still (it plays on the
+  /// canvas), plus replace, trim and sound. Same height as the photo's.
   Widget _videoBar(String slotId, VideoClip video, int? number) {
     return ContextBarShell(
       key: ValueKey('bar-video-$slotId'),
@@ -2103,17 +2212,42 @@ class _TemplateScreenState extends State<TemplateScreen>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 64,
-              height: 80,
-              color: context.colors.paperDeep,
-              child: ClipPlayer(
-                path: video.path,
-                startMs: video.trimStartMs,
-                endMs: video.trimEndMs,
-                audible: _previewAudible && !video.muted,
-                still: _content.imageFor(slotId),
-                adjust: _content.adjustFor(slotId),
+            Semantics(
+              button: true,
+              label: _videosPlay == false ? 'Play video' : 'Pause video',
+              child: GestureDetector(
+                key: const ValueKey('video-bar-toggle'),
+                onTap: () => _toggleVideo(slotId),
+                child: Container(
+                  width: 64,
+                  height: 80,
+                  color: context.colors.paperDeep,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (_content.imageFor(slotId) case final still?)
+                        Adjusted(
+                          adjust: _content.adjustFor(slotId),
+                          child: Image(image: still, fit: BoxFit.cover),
+                        ),
+                      Center(
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          color: context.colors.paper.withValues(alpha: .9),
+                          child: Icon(
+                            _videosPlay == false
+                                ? Symbols.play_arrow
+                                : Symbols.pause,
+                            fill: 1,
+                            size: 20,
+                            color: context.colors.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 14),
@@ -2441,315 +2575,329 @@ class _TemplateScreenState extends State<TemplateScreen>
       child: Column(
         children: [
           Expanded(
-            child: ColoredBox(
-              color: context.colors.table,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  // resizeToAvoidBottomInset shrinks this viewport by exactly the
-                  // keyboard height, so adding the inset back recovers the
-                  // keyboard-free height: the canvas keeps that fixed size and
-                  // the extra overflows into the scroll view, which the framework
-                  // scrolls to keep the focused text field above the keyboard.
-                  // (keyboardInset comes from above the Scaffold — see build().)
-                  final canvasHeight = constraints.maxHeight + keyboardInset;
-                  // Panels sit side by side; with more than one, each is a bit
-                  // narrower than the viewport so the next one peeks in. A
-                  // single panel instead fills the viewport minus the strip's
-                  // own 16px on each side. Either way, never wider than the
-                  // canvas actually paints at the strip's height (32px vertical
-                  // padding): a tall canvas is height-limited, and reserving
-                  // more width would only letterbox the FittedBox — bands that
-                  // read as a huge gap between panels.
-                  final aspect = _doc.slideWidth / _doc.slideHeight;
-                  final panelWidth = math.min(
-                    slideCount == 1
-                        ? constraints.maxWidth - 32
-                        : constraints.maxWidth * 0.82,
-                    (canvasHeight - 32) * aspect,
-                  );
-                  // Centring is the strip's job, not the viewer's: the surface
-                  // below lays the strip out `constrained: false`, which aligns
-                  // it TOP-LEFT. So whenever the content is narrower than the
-                  // viewport the padding has to absorb the slack, or the canvas
-                  // hugs the left edge. That only happens when the canvas is
-                  // limited by HEIGHT instead of width — a 9:16 story on a tall
-                  // phone. Portrait and square fill the width and look fine
-                  // either way, which is exactly why this kept regressing.
-                  final contentWidth = panelWidth * slideCount;
-                  // The slide strip (outside this builder) navigates with the
-                  // same geometry; remember it for its taps.
-                  _panelWidth = panelWidth;
-                  _viewportWidth = constraints.maxWidth;
-                  final hPad = math.max(
-                    16.0,
-                    (constraints.maxWidth - contentWidth) / 2,
-                  );
-                  // How far out you can pinch. The old 0.25 was a leftover from
-                  // the panel era, where zooming out did little; on a continuous
-                  // canvas it is how you step BACK from the work — to judge a
-                  // composition, or to see a whole carousel at once. 0.25 is
-                  // the value this screen always declared; it simply never
-                  // worked (see boundaryMargin below), and it turns out to be
-                  // the right feel once it does. Below that the canvas reads as
-                  // a stamp, so the deeper zoom is reserved for the case that
-                  // needs it: a carousel too long to fit any other way (a fixed
-                  // floor caps a panorama at a few slides however long it is).
-                  final stripWidth = contentWidth + hPad * 2;
-                  final minZoom = math
-                      .min(0.25, (constraints.maxWidth / stripWidth) * 0.9)
-                      .clamp(0.08, 0.25);
-                  // minScale ALONE does nothing here. InteractiveViewer floors
-                  // the scale at `viewport / boundaryRect` BEFORE it clamps to
-                  // minScale (see _matrixScale), so a finite boundaryMargin is
-                  // what actually decides how far out you can pinch: with the
-                  // old EdgeInsets.all(64) the strip is viewport-tall, giving a
-                  // real floor near 0.94 — the editor barely zoomed out at all.
-                  // So the margin is derived FROM minZoom: pad by exactly what
-                  // the child needs to still cover the viewport at that scale.
-                  // (Infinite margins would also work, but they unbound panning
-                  // and the canvas can be dragged off into nowhere.)
-                  final margin = math.max(
-                    (constraints.maxWidth / minZoom - stripWidth) / 2,
-                    (constraints.maxHeight / minZoom - canvasHeight) / 2,
-                  );
-                  // With nothing selected the surface is an InteractiveViewer
-                  // (pinch zoom + pan). With a slot selected it becomes a STATIC
-                  // transform — same matrix and layout, but NO gesture detector:
-                  // InteractiveViewer's detector stays opaque even when pan/scale
-                  // are off and would otherwise fight the selection handles.
-                  final interacting =
-                      _selectedSlot != null || _editingSlot != null;
-                  // The chrome sizes itself against this so the handles stay
-                  // grabbable when the canvas is pinched out — see
-                  // [PanelCanvas.viewScale]. Reading `_zoom.value` in build is
-                  // enough precisely BECAUSE of `interacting` above: selecting
-                  // an element swaps the InteractiveViewer for a static
-                  // Transform, so the zoom is frozen for as long as there is
-                  // any chrome on screen. No per-frame listener needed.
-                  final viewScale = _zoom.value.getMaxScaleOnAxis();
-                  // Selection chrome + ring/handle gestures float in an overlay
-                  // ABOVE the strip (unclipped by the canvas, so handles work
-                  // past its edge). While editing text the legacy in-canvas
-                  // chrome is used instead — the overlay would sit on top of
-                  // the inline TextField.
-                  final target = _editingSlot == null
-                      ? _selectionTarget()
-                      : null;
-                  // ONE continuous canvas for the whole document. This
-                  // replaced a Row of PanelCanvas — one per slide, each echoing
-                  // its neighbours through the bleed. With every layer in a
-                  // single coordinate space a panorama simply spans the slides,
-                  // so there is nothing to echo and no seam to align by eye.
-                  final strip = SizedBox(
-                    height: canvasHeight,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: hPad,
-                        vertical: 16,
-                      ),
-                      child: SizedBox(
-                        width: contentWidth,
-                        child: CanvasView(
-                          exportKey: _canvasKey,
-                          document: _doc,
-                          content: _shownContent,
-                          fontResolver: widget.fontResolver,
-                          assetCatalog: _catalog,
-                          // The editor is the only place the cut lines show.
-                          showCutGuides: true,
-                          showVideoBadges: !_exporting,
-                          videoMatte: _matte,
-                          viewScale: viewScale,
-                          guideXs: _guideXs,
-                          guideYs: _guideYs,
-                          selectedSlotId: _selectedSlot,
-                          editingSlotId: _editingSlot,
-                          onSlotTap: (slotId) => _handleSlotTap(slotId),
-                          onPickImage: (slotId) => _onPickImage(slotId),
-                          onSlotDelete: (slotId) => _deleteSelected(slotId),
-                          onCanvasTap: () {
-                            _closePanel(keep: true);
-                            setState(() {
-                              _selectedSlot = null;
-                              _editingSlot = null;
-                            });
-                          },
-                          onTextChanged: (slotId, value) => _edit(
-                            _content.withText(slotId, value),
-                            coalesce: 'text:$slotId',
+            // The video waits while something is dragged, pinched or panned.
+            child: Listener(
+              onPointerDown: (e) => _canvasTouches[e.pointer] = e.position,
+              onPointerMove: _onCanvasMove,
+              onPointerUp: _onCanvasUp,
+              onPointerCancel: _onCanvasUp,
+              child: ColoredBox(
+                color: context.colors.table,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    // resizeToAvoidBottomInset shrinks this viewport by exactly the
+                    // keyboard height, so adding the inset back recovers the
+                    // keyboard-free height: the canvas keeps that fixed size and
+                    // the extra overflows into the scroll view, which the framework
+                    // scrolls to keep the focused text field above the keyboard.
+                    // (keyboardInset comes from above the Scaffold — see build().)
+                    final canvasHeight = constraints.maxHeight + keyboardInset;
+                    // Panels sit side by side; with more than one, each is a bit
+                    // narrower than the viewport so the next one peeks in. A
+                    // single panel instead fills the viewport minus the strip's
+                    // own 16px on each side. Either way, never wider than the
+                    // canvas actually paints at the strip's height (32px vertical
+                    // padding): a tall canvas is height-limited, and reserving
+                    // more width would only letterbox the FittedBox — bands that
+                    // read as a huge gap between panels.
+                    final aspect = _doc.slideWidth / _doc.slideHeight;
+                    final panelWidth = math.min(
+                      slideCount == 1
+                          ? constraints.maxWidth - 32
+                          : constraints.maxWidth * 0.82,
+                      (canvasHeight - 32) * aspect,
+                    );
+                    // Centring is the strip's job, not the viewer's: the surface
+                    // below lays the strip out `constrained: false`, which aligns
+                    // it TOP-LEFT. So whenever the content is narrower than the
+                    // viewport the padding has to absorb the slack, or the canvas
+                    // hugs the left edge. That only happens when the canvas is
+                    // limited by HEIGHT instead of width — a 9:16 story on a tall
+                    // phone. Portrait and square fill the width and look fine
+                    // either way, which is exactly why this kept regressing.
+                    final contentWidth = panelWidth * slideCount;
+                    // The slide strip (outside this builder) navigates with the
+                    // same geometry; remember it for its taps.
+                    _panelWidth = panelWidth;
+                    _viewportWidth = constraints.maxWidth;
+                    final hPad = math.max(
+                      16.0,
+                      (constraints.maxWidth - contentWidth) / 2,
+                    );
+                    // How far out you can pinch. The old 0.25 was a leftover from
+                    // the panel era, where zooming out did little; on a continuous
+                    // canvas it is how you step BACK from the work — to judge a
+                    // composition, or to see a whole carousel at once. 0.25 is
+                    // the value this screen always declared; it simply never
+                    // worked (see boundaryMargin below), and it turns out to be
+                    // the right feel once it does. Below that the canvas reads as
+                    // a stamp, so the deeper zoom is reserved for the case that
+                    // needs it: a carousel too long to fit any other way (a fixed
+                    // floor caps a panorama at a few slides however long it is).
+                    final stripWidth = contentWidth + hPad * 2;
+                    final minZoom = math
+                        .min(0.25, (constraints.maxWidth / stripWidth) * 0.9)
+                        .clamp(0.08, 0.25);
+                    // minScale ALONE does nothing here. InteractiveViewer floors
+                    // the scale at `viewport / boundaryRect` BEFORE it clamps to
+                    // minScale (see _matrixScale), so a finite boundaryMargin is
+                    // what actually decides how far out you can pinch: with the
+                    // old EdgeInsets.all(64) the strip is viewport-tall, giving a
+                    // real floor near 0.94 — the editor barely zoomed out at all.
+                    // So the margin is derived FROM minZoom: pad by exactly what
+                    // the child needs to still cover the viewport at that scale.
+                    // (Infinite margins would also work, but they unbound panning
+                    // and the canvas can be dragged off into nowhere.)
+                    final margin = math.max(
+                      (constraints.maxWidth / minZoom - stripWidth) / 2,
+                      (constraints.maxHeight / minZoom - canvasHeight) / 2,
+                    );
+                    // With nothing selected the surface is an InteractiveViewer
+                    // (pinch zoom + pan). With a slot selected it becomes a STATIC
+                    // transform — same matrix and layout, but NO gesture detector:
+                    // InteractiveViewer's detector stays opaque even when pan/scale
+                    // are off and would otherwise fight the selection handles.
+                    final interacting =
+                        _selectedSlot != null || _editingSlot != null;
+                    // The chrome sizes itself against this so the handles stay
+                    // grabbable when the canvas is pinched out — see
+                    // [PanelCanvas.viewScale]. Reading `_zoom.value` in build is
+                    // enough precisely BECAUSE of `interacting` above: selecting
+                    // an element swaps the InteractiveViewer for a static
+                    // Transform, so the zoom is frozen for as long as there is
+                    // any chrome on screen. No per-frame listener needed.
+                    final viewScale = _zoom.value.getMaxScaleOnAxis();
+                    // Selection chrome + ring/handle gestures float in an overlay
+                    // ABOVE the strip (unclipped by the canvas, so handles work
+                    // past its edge). While editing text the legacy in-canvas
+                    // chrome is used instead — the overlay would sit on top of
+                    // the inline TextField.
+                    final target = _editingSlot == null
+                        ? _selectionTarget()
+                        : null;
+                    // ONE continuous canvas for the whole document. This
+                    // replaced a Row of PanelCanvas — one per slide, each echoing
+                    // its neighbours through the bleed. With every layer in a
+                    // single coordinate space a panorama simply spans the slides,
+                    // so there is nothing to echo and no seam to align by eye.
+                    final strip = SizedBox(
+                      height: canvasHeight,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: hPad,
+                          vertical: 16,
+                        ),
+                        child: SizedBox(
+                          width: contentWidth,
+                          child: CanvasView(
+                            exportKey: _canvasKey,
+                            document: _doc,
+                            content: _shownContent,
+                            fontResolver: widget.fontResolver,
+                            assetCatalog: _catalog,
+                            // The editor is the only place the cut lines show.
+                            showCutGuides: true,
+                            showVideoBadges: !_exporting,
+                            playing: _playing,
+                            onVideoToggle: _toggleVideo,
+                            videoMatte: _matte,
+                            viewScale: viewScale,
+                            guideXs: _guideXs,
+                            guideYs: _guideYs,
+                            selectedSlotId: _selectedSlot,
+                            editingSlotId: _editingSlot,
+                            onSlotTap: (slotId) => _handleSlotTap(slotId),
+                            onPickImage: (slotId) => _onPickImage(slotId),
+                            onSlotDelete: (slotId) => _deleteSelected(slotId),
+                            onCanvasTap: () {
+                              _closePanel(keep: true);
+                              setState(() {
+                                _selectedSlot = null;
+                                _editingSlot = null;
+                              });
+                            },
+                            onTextChanged: (slotId, value) => _edit(
+                              _content.withText(slotId, value),
+                              coalesce: 'text:$slotId',
+                            ),
+                            onSlotDrag: (slotId, delta) =>
+                                _dragSelected(slotId, delta),
+                            onSlotScale: (slotId, scale) => _edit(
+                              _content.withScale(slotId, scale),
+                              coalesce: 'scale:$slotId',
+                            ),
+                            onSlotRotate: _rotateSelected,
+                            onSlotEdgeResize: _edgeResizeSelected,
+                            onGridFractions: (gridId, columns, fractions) {
+                              _record('fractions:$gridId');
+                              setState(() {
+                                _content = columns
+                                    ? _content.withGridColFractions(
+                                        gridId,
+                                        fractions,
+                                      )
+                                    : _content.withGridRowFractions(
+                                        gridId,
+                                        fractions,
+                                      );
+                              });
+                            },
+                            selectionLink: target == null
+                                ? null
+                                : _selectionLink,
+                            // Only TEXT needs measuring — see _chromeBoxFor. For
+                            // every other layer the measurement is both redundant
+                            // and harmful: its post-frame setState made the chrome
+                            // trail the content by a frame on every resize.
+                            // The chrome itself is derived in build; the
+                            // measurement only feeds the drag snap's text box
+                            // and resyncs the chrome when the paragraph changed
+                            // without a rebuild (a font finished loading).
+                            onSelectionSize: (target == null || !target.$4)
+                                ? null
+                                : (sz) {
+                                    final measured = (target.$1, sz);
+                                    _selectionBox = measured;
+                                    if (mounted &&
+                                        _derivedTextBox != measured) {
+                                      setState(() {});
+                                    }
+                                  },
                           ),
-                          onSlotDrag: (slotId, delta) =>
-                              _dragSelected(slotId, delta),
-                          onSlotScale: (slotId, scale) => _edit(
-                            _content.withScale(slotId, scale),
-                            coalesce: 'scale:$slotId',
-                          ),
-                          onSlotRotate: _rotateSelected,
-                          onSlotEdgeResize: _edgeResizeSelected,
-                          onGridFractions: (gridId, columns, fractions) {
-                            _record('fractions:$gridId');
-                            setState(() {
-                              _content = columns
-                                  ? _content.withGridColFractions(
-                                      gridId,
-                                      fractions,
-                                    )
-                                  : _content.withGridRowFractions(
-                                      gridId,
-                                      fractions,
-                                    );
-                            });
-                          },
-                          selectionLink: target == null ? null : _selectionLink,
-                          // Only TEXT needs measuring — see _chromeBoxFor. For
-                          // every other layer the measurement is both redundant
-                          // and harmful: its post-frame setState made the chrome
-                          // trail the content by a frame on every resize.
-                          // The chrome itself is derived in build; the
-                          // measurement only feeds the drag snap's text box
-                          // and resyncs the chrome when the paragraph changed
-                          // without a rebuild (a font finished loading).
-                          onSelectionSize: (target == null || !target.$4)
-                              ? null
-                              : (sz) {
-                                  final measured = (target.$1, sz);
-                                  _selectionBox = measured;
-                                  if (mounted && _derivedTextBox != measured) {
-                                    setState(() {});
-                                  }
-                                },
                         ),
                       ),
-                    ),
-                  );
-                  // Same matrix + layout in both branches (constrained:false →
-                  // content-sized, top-left aligned, clipped), so toggling on
-                  // selection never shifts the canvas.
-                  final Widget surface = interacting
-                      ? ClipRect(
-                          child: OverflowBox(
-                            alignment: Alignment.topLeft,
-                            minWidth: 0,
-                            minHeight: 0,
-                            maxWidth: double.infinity,
-                            maxHeight: double.infinity,
-                            child: Transform(
-                              transform: _zoom.value,
-                              child: strip,
+                    );
+                    // Same matrix + layout in both branches (constrained:false →
+                    // content-sized, top-left aligned, clipped), so toggling on
+                    // selection never shifts the canvas.
+                    final Widget surface = interacting
+                        ? ClipRect(
+                            child: OverflowBox(
+                              alignment: Alignment.topLeft,
+                              minWidth: 0,
+                              minHeight: 0,
+                              maxWidth: double.infinity,
+                              maxHeight: double.infinity,
+                              child: Transform(
+                                transform: _zoom.value,
+                                child: strip,
+                              ),
+                            ),
+                          )
+                        : InteractiveViewer(
+                            transformationController: _zoom,
+                            constrained: false,
+                            // Horizontal-only at 1x (browse panels); free once
+                            // zoomed in so every corner is reachable.
+                            panAxis: _isZoomed
+                                ? PanAxis.free
+                                : PanAxis.horizontal,
+                            minScale: minZoom,
+                            maxScale: 4,
+                            boundaryMargin: EdgeInsets.all(
+                              math.max(64, margin),
+                            ),
+                            child: strip,
+                          );
+                    final scroll = SingleChildScrollView(
+                      // Vertical scroll only while editing — the framework lifts the
+                      // focused field above the keyboard then. Frozen otherwise.
+                      physics: _editingSlot != null
+                          ? const ClampingScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
+                      child: SizedBox(height: canvasHeight, child: surface),
+                    );
+                    // Shared by the chrome overlay (ring/handle gestures) and the
+                    // canvas-wide surface (drag/pinch/twist anywhere). Same
+                    // coalesce keys as the in-canvas gestures, so a move that
+                    // hops between surfaces still lands in one undo step —
+                    // and drags route through the snapping path either way.
+                    void dragSelected(String slotId, Offset delta) =>
+                        _dragSelected(slotId, delta);
+                    void scaleSelected(String slotId, double scale) => _edit(
+                      _content.withScale(slotId, scale),
+                      coalesce: 'scale:$slotId',
+                    );
+                    // Text geometry, laid out HERE (this context sits where the
+                    // canvas' slots do: same DefaultTextStyle and MediaQuery) so
+                    // the chrome and the edge-drag limits track the paragraph on
+                    // the very frame it changes.
+                    final textLayer = target != null && target.$4
+                        ? _selectedTextLayer()
+                        : null;
+                    final textMeasure = textLayer == null
+                        ? null
+                        : measureTextLayer(
+                            context,
+                            textLayer,
+                            _shownContent,
+                            widget.fontResolver,
+                          );
+                    final chromeBox = target == null
+                        ? null
+                        : _chromeBoxFor(target, viewScale, textMeasure?.size);
+                    Widget body = scroll;
+                    if (target != null && chromeBox != null) {
+                      body = Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          scroll,
+                          Positioned.fill(
+                            child: CanvasSelectionOverlay(
+                              link: _selectionLink,
+                              size: chromeBox,
+                              targetId: target.$1,
+                              currentScale: _content.scaleFor(target.$1),
+                              currentRotation: _content.rotationFor(target.$1),
+                              templateRotation: target.$2,
+                              currentStretchX: _content.stretchXFor(target.$1),
+                              currentStretchY: _content.stretchYFor(target.$1),
+                              baseSize: target.$3,
+                              verticalEdges: !target.$4,
+                              hugAlignment: textLayer == null
+                                  ? null
+                                  : textHugAlignment(textLayer, _content),
+                              minEdgeFactor: textLayer == null
+                                  ? null
+                                  : textMinEdgeFactor(textLayer),
+                              maxEdgeFactor: textLayer == null
+                                  ? null
+                                  : textMaxEdgeFactor(textLayer, textMeasure!),
+                              viewScale: viewScale,
+                              onDrag: dragSelected,
+                              onScaleChange: scaleSelected,
+                              onRotateChange: _rotateSelected,
+                              onEdgeResize: _edgeResizeSelected,
+                              onDelete: (id) => _deleteSelected(id),
+                              // Taps on the element's body that the overlay's
+                              // widened corner/edge zones claim (small text:
+                              // most of it) — same select/edit path as a tap
+                              // that reaches the canvas.
+                              onTap: _handleSlotTap,
                             ),
                           ),
-                        )
-                      : InteractiveViewer(
-                          transformationController: _zoom,
-                          constrained: false,
-                          // Horizontal-only at 1x (browse panels); free once
-                          // zoomed in so every corner is reachable.
-                          panAxis: _isZoomed
-                              ? PanAxis.free
-                              : PanAxis.horizontal,
-                          minScale: minZoom,
-                          maxScale: 4,
-                          boundaryMargin: EdgeInsets.all(math.max(64, margin)),
-                          child: strip,
-                        );
-                  final scroll = SingleChildScrollView(
-                    // Vertical scroll only while editing — the framework lifts the
-                    // focused field above the keyboard then. Frozen otherwise.
-                    physics: _editingSlot != null
-                        ? const ClampingScrollPhysics()
-                        : const NeverScrollableScrollPhysics(),
-                    child: SizedBox(height: canvasHeight, child: surface),
-                  );
-                  // Shared by the chrome overlay (ring/handle gestures) and the
-                  // canvas-wide surface (drag/pinch/twist anywhere). Same
-                  // coalesce keys as the in-canvas gestures, so a move that
-                  // hops between surfaces still lands in one undo step —
-                  // and drags route through the snapping path either way.
-                  void dragSelected(String slotId, Offset delta) =>
-                      _dragSelected(slotId, delta);
-                  void scaleSelected(String slotId, double scale) => _edit(
-                    _content.withScale(slotId, scale),
-                    coalesce: 'scale:$slotId',
-                  );
-                  // Text geometry, laid out HERE (this context sits where the
-                  // canvas' slots do: same DefaultTextStyle and MediaQuery) so
-                  // the chrome and the edge-drag limits track the paragraph on
-                  // the very frame it changes.
-                  final textLayer = target != null && target.$4
-                      ? _selectedTextLayer()
-                      : null;
-                  final textMeasure = textLayer == null
-                      ? null
-                      : measureTextLayer(
-                          context,
-                          textLayer,
-                          _shownContent,
-                          widget.fontResolver,
-                        );
-                  final chromeBox = target == null
-                      ? null
-                      : _chromeBoxFor(target, viewScale, textMeasure?.size);
-                  Widget body = scroll;
-                  if (target != null && chromeBox != null) {
-                    body = Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        scroll,
-                        Positioned.fill(
-                          child: CanvasSelectionOverlay(
-                            link: _selectionLink,
-                            size: chromeBox,
-                            targetId: target.$1,
-                            currentScale: _content.scaleFor(target.$1),
-                            currentRotation: _content.rotationFor(target.$1),
-                            templateRotation: target.$2,
-                            currentStretchX: _content.stretchXFor(target.$1),
-                            currentStretchY: _content.stretchYFor(target.$1),
-                            baseSize: target.$3,
-                            verticalEdges: !target.$4,
-                            hugAlignment: textLayer == null
-                                ? null
-                                : textHugAlignment(textLayer, _content),
-                            minEdgeFactor: textLayer == null
-                                ? null
-                                : textMinEdgeFactor(textLayer),
-                            maxEdgeFactor: textLayer == null
-                                ? null
-                                : textMaxEdgeFactor(textLayer, textMeasure!),
-                            viewScale: viewScale,
-                            onDrag: dragSelected,
-                            onScaleChange: scaleSelected,
-                            onRotateChange: _rotateSelected,
-                            onEdgeResize: _edgeResizeSelected,
-                            onDelete: (id) => _deleteSelected(id),
-                            // Taps on the element's body that the overlay's
-                            // widened corner/edge zones claim (small text:
-                            // most of it) — same select/edit path as a tap
-                            // that reaches the canvas.
-                            onTap: _handleSlotTap,
-                          ),
-                        ),
-                      ],
-                    );
-                  }
-                  if (target != null) {
-                    // With a selection active, the whole canvas area drives the
-                    // selected element: drag anywhere moves it, pinch anywhere
-                    // resizes, two-finger twist rotates. Everything deeper
-                    // (taps, dividers, handles) still wins the gesture arena.
-                    body = SelectionGestureSurface(
-                      targetId: target.$1,
-                      currentScale: _content.scaleFor(target.$1),
-                      currentRotation: _content.rotationFor(target.$1),
-                      screenToTemplate: () => _screenToTemplate(),
-                      onDrag: dragSelected,
-                      onScaleChange: scaleSelected,
-                      onRotateChange: _rotateSelected,
-                      child: body,
-                    );
-                  }
-                  return body;
-                },
+                        ],
+                      );
+                    }
+                    if (target != null) {
+                      // With a selection active, the whole canvas area drives the
+                      // selected element: drag anywhere moves it, pinch anywhere
+                      // resizes, two-finger twist rotates. Everything deeper
+                      // (taps, dividers, handles) still wins the gesture arena.
+                      body = SelectionGestureSurface(
+                        targetId: target.$1,
+                        currentScale: _content.scaleFor(target.$1),
+                        currentRotation: _content.rotationFor(target.$1),
+                        screenToTemplate: () => _screenToTemplate(),
+                        onDrag: dragSelected,
+                        onScaleChange: scaleSelected,
+                        onRotateChange: _rotateSelected,
+                        child: body,
+                      );
+                    }
+                    return body;
+                  },
+                ),
               ),
             ),
           ),
