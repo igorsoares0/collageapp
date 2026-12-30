@@ -30,6 +30,17 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Lets Instagram and TikTok read the slides sent to them
+             (DirectShare.kt), one grant at a time. -->
+        <provider
+            android:name=".ExportFileProvider"
+            android:authorities="${applicationId}.export_files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <!-- Has Play services fetch the background-removal model when the app is
              installed, so it is usually there before the first use. -->
         <meta-data
@@ -58,5 +69,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- Direct sharing (DirectShare.kt): Instagram, and TikTok's two
+             editions. Unlisted, they would look uninstalled on API 30+. -->
+        <package android:name="com.instagram.android" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
     </queries>
 </manifest>

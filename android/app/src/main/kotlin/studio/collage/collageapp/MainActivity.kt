@@ -32,6 +32,8 @@ class MainActivity : FlutterActivity() {
         val videos = VideoProcessor(this).also { videoProcessor = it }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VideoProcessor.CHANNEL)
             .setMethodCallHandler(videos)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DirectShare.CHANNEL)
+            .setMethodCallHandler(DirectShare(this))
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -69,6 +71,8 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler(null)
         videoProcessor?.shutdown()
         videoProcessor = null
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DirectShare.CHANNEL)
+            .setMethodCallHandler(null)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

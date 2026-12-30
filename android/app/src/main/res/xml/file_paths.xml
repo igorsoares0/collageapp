@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What ExportFileProvider may hand to another app: finished exports only. -->
+<paths>
+    <cache-path name="exports" path="video_exports/" />
+</paths>

@@ -8,6 +8,7 @@ import 'package:gal/gal.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../api/direct_share.dart';
 import '../api/gallery_saver.dart';
 import '../api/video_service.dart';
 import '../model/template.dart';
@@ -20,8 +21,9 @@ import '../widgets/template_meta.dart';
 
 /// The export, as its own place: first "developing" — each slide fades into
 /// its frame as its PNG is encoded, with a count and a hairline progress —
-/// then "ready": the slides to swipe through, Share (the system sheet) and
-/// Save to Photos (straight to the gallery).
+/// then "ready": the slides to swipe through, Instagram and TikTok (straight to
+/// the app, when it is installed), Share (the system sheet) and Save to Photos
+/// (straight to the gallery).
 ///
 /// A slide holding a video comes out as an MP4 and the others as PNGs, in
 /// carousel order. The PNGs are all cut first, so the big raster can go before
@@ -40,6 +42,9 @@ class ExportScreen extends StatefulWidget {
   /// Encodes [videos]. Null = the platform's.
   final VideoService? videoService;
 
+  /// Opens Instagram and TikTok. Null = the platform's.
+  final DirectShare? directShare;
+
   /// Whether the work is auto-saved as a project (the footnote says so).
   final bool projectSaved;
 
@@ -49,6 +54,7 @@ class ExportScreen extends StatefulWidget {
     required this.document,
     this.videos = const [],
     this.videoService,
+    this.directShare,
     this.projectSaved = false,
   });
 
@@ -65,11 +71,13 @@ class _Item {
   const _Item(this.still, [this.videoPath]);
 
   String get extension => videoPath == null ? 'png' : 'mp4';
+  String get mime => videoPath == null ? 'image/png' : 'video/mp4';
 }
 
 class _ExportScreenState extends State<ExportScreen> {
   late final int _count = widget.document.slideCount;
   late final VideoService _video = widget.videoService ?? VideoService();
+  late final DirectShare _direct = widget.directShare ?? DirectShare();
 
   /// Slide index → its video.
   late final Map<int, VideoSlide> _videos = {
@@ -92,6 +100,14 @@ class _ExportScreenState extends State<ExportScreen> {
   bool _saving = false;
   bool _sharing = false;
 
+  /// The apps on this phone the slides can go straight to.
+  Set<ShareTarget> _targets = const {};
+
+  /// The slides as files, once something was sent straight to an app, and the
+  /// folder their PNGs are in.
+  List<ShareItem>? _files;
+  Directory? _folder;
+
   /// Bumped after each successful save; keys the button's one-shot ✓.
   int _savedCount = 0;
 
@@ -105,6 +121,9 @@ class _ExportScreenState extends State<ExportScreen> {
     super.initState();
     _scroll.addListener(_trackCurrent);
     _develop();
+    _direct.installed().then((targets) {
+      if (mounted) setState(() => _targets = targets);
+    });
   }
 
   @override
@@ -113,15 +132,16 @@ class _ExportScreenState extends State<ExportScreen> {
     _current.dispose();
     if (_jobId case final id?) _video.cancelExport(id);
     // Mid-share or mid-save the files are still being read; whoever is reading
-    // cleans up instead (see [_share], [_saveToPhotos]).
-    if (!_sharing && !_saving) _deleteVideos();
+    // cleans up instead (see [_share], [_shareTo], [_saveToPhotos]).
+    if (!_sharing && !_saving) _deleteFiles();
     super.dispose();
   }
 
-  void _deleteVideos() {
+  void _deleteFiles() {
     for (final item in _done.values) {
       if (item.videoPath case final path?) _deleteVideo(path);
     }
+    _folder?.delete(recursive: true).ignore();
   }
 
   void _deleteVideo(String path) => File(path).delete().ignore();
@@ -208,9 +228,9 @@ class _ExportScreenState extends State<ExportScreen> {
       final files = [
         for (var i = 0; i < _count; i++)
           if (_done[i]!.videoPath case final path?)
-            XFile(path, mimeType: 'video/mp4')
+            XFile(path, mimeType: _done[i]!.mime)
           else
-            XFile.fromData(_done[i]!.still, mimeType: 'image/png'),
+            XFile.fromData(_done[i]!.still, mimeType: _done[i]!.mime),
       ];
       final names = [
         for (var i = 0; i < _count; i++) '${_name(i)}.${_done[i]!.extension}',
@@ -228,9 +248,61 @@ class _ExportScreenState extends State<ExportScreen> {
       if (mounted) {
         setState(() => _sharing = false);
       } else {
-        _deleteVideos();
+        _deleteFiles();
       }
     }
+  }
+
+  /// Opens [target] with every slide, in carousel order.
+  Future<void> _shareTo(ShareTarget target) async {
+    final refusal = target.refusal([
+      for (var i = 0; i < _count; i++) _done[i]!.mime,
+    ]);
+    if (refusal != null) {
+      showLayerMessage(context, refusal);
+      return;
+    }
+    setState(() => _sharing = true);
+    var outcome = ShareOutcome.failed;
+    try {
+      final files = _files ??= await _writeFiles();
+      // Left while the files were being written: don't open anything now.
+      if (!mounted) return;
+      outcome = await _direct.shareTo(target, files);
+    } catch (_) {
+      // No room to write the pictures, most likely: same way out.
+    } finally {
+      if (mounted) {
+        setState(() => _sharing = false);
+        if (outcome == ShareOutcome.ok) {
+          HapticFeedback.mediumImpact();
+        } else {
+          showLayerMessage(
+            context,
+            "Couldn't open ${target.label}. Try Share instead.",
+          );
+        }
+      } else {
+        _deleteFiles();
+      }
+    }
+  }
+
+  /// Every slide as a file another app can read: the videos already are, the
+  /// pictures are written out, each under its own name.
+  Future<List<ShareItem>> _writeFiles() async {
+    final folder = _folder ??= await _direct.createFolder();
+    final files = <ShareItem>[];
+    for (var i = 0; i < _count; i++) {
+      final item = _done[i]!;
+      var path = item.videoPath;
+      if (path == null) {
+        path = '${folder.path}/${_name(i)}.${item.extension}';
+        await File(path).writeAsBytes(item.still);
+      }
+      files.add((path: path, mime: item.mime));
+    }
+    return files;
   }
 
   /// Writes each slide straight into the device photo gallery, in carousel
@@ -285,7 +357,7 @@ class _ExportScreenState extends State<ExportScreen> {
       if (mounted) {
         setState(() => _saving = false);
       } else {
-        _deleteVideos();
+        _deleteFiles();
       }
     }
   }
@@ -456,8 +528,7 @@ class _ExportScreenState extends State<ExportScreen> {
     final headline = _count == 1
         ? 'One slide,'
         : '${spelledCount(_count)} slides,';
-    return Column(
-      key: const ValueKey('ready'),
+    final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SerifHeadline(
@@ -514,7 +585,31 @@ class _ExportScreenState extends State<ExportScreen> {
             ),
           ],
         ),
+        const SizedBox(height: 16),
         const Spacer(),
+        if (_targets.isNotEmpty) ...[
+          Row(
+            children: [
+              for (final (i, target) in _targets.indexed) ...[
+                if (i > 0) const SizedBox(width: 12),
+                Expanded(
+                  child: SecondaryButton(
+                    label: target.label,
+                    icon: switch (target) {
+                      ShareTarget.instagram => Symbols.photo_camera,
+                      ShareTarget.tiktok => Symbols.music_note,
+                    },
+                    dense: true,
+                    onPressed: _sharing || _saving
+                        ? null
+                        : () => _shareTo(target),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
         PrimaryButton(
           label: 'Share',
           icon: Symbols.ios_share,
@@ -547,6 +642,21 @@ class _ExportScreenState extends State<ExportScreen> {
         ),
       ],
     );
+    // Fills the screen, the buttons at the bottom; scrolls where it is too short
+    // for them (a small phone, or large text).
+    return LayoutBuilder(
+      key: const ValueKey('ready'),
+      builder: (context, constraints) => ClipRect(
+        clipper: const _BleedClipper(),
+        child: SingleChildScrollView(
+          clipBehavior: Clip.none,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IntrinsicHeight(child: column),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _failed() {
@@ -574,6 +684,23 @@ class _ExportScreenState extends State<ExportScreen> {
       ],
     );
   }
+}
+
+/// Cuts what scrolls off the top and bottom, not the slides that bleed past the
+/// side margins.
+class _BleedClipper extends CustomClipper<Rect> {
+  const _BleedClipper();
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+    -AppSpace.margin,
+    0,
+    size.width + AppSpace.margin,
+    size.height,
+  );
+
+  @override
+  bool shouldReclip(_BleedClipper oldClipper) => false;
 }
 
 /// A slide developing into its frame: fades 0 → 40% → 100%.
