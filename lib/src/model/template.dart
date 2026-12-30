@@ -10,6 +10,19 @@ import 'text_look.dart';
 /// v2 added multi-panel ("panels"); v3 added the grid layer ("type":"grid").
 const int kSupportedSchemaVersion = 3;
 
+/// Templates whose `requires` lists only these may use schemaVersion 5.
+///
+/// 5 is the same format as 1–3 plus the features named in `requires`, so a new
+/// feature only adds an id here. 4 is not in between: it is the continuous
+/// format ([Document]), which is not read from the API yet.
+/// Mirror of KNOWN_FEATURES in the editor (lib/template/types.ts).
+const Set<String> kSupportedFeatures = {'textEffects'};
+
+/// Whether this renderer can draw a template that declares these.
+bool isTemplateSupported(int schemaVersion, List<String> requires) =>
+    schemaVersion <= kSupportedSchemaVersion ||
+    (schemaVersion == 5 && requires.every(kSupportedFeatures.contains));
+
 /// One slide of a carousel template: its own background and layer stack. All
 /// panels share the template's canvas size. Classic single-canvas templates
 /// (v1) are read as a one-panel list.

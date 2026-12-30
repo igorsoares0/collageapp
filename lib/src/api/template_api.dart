@@ -21,6 +21,10 @@ class TemplateSummary {
   final String id;
   final String name;
   final int schemaVersion;
+
+  /// The features the template uses beyond its format; see
+  /// [isTemplateSupported]. Empty when the server sends none.
+  final List<String> requires;
   final String aspectRatio;
   final String? category;
   final bool premium;
@@ -35,6 +39,7 @@ class TemplateSummary {
     required this.id,
     required this.name,
     required this.schemaVersion,
+    this.requires = const [],
     required this.aspectRatio,
     required this.category,
     required this.premium,
@@ -47,6 +52,10 @@ class TemplateSummary {
         id: json['id'] as String,
         name: json['name'] as String,
         schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
+        requires: switch (json['requires']) {
+          final List<dynamic> ids => ids.whereType<String>().toList(),
+          _ => const [],
+        },
         aspectRatio: json['aspectRatio'] as String,
         category: json['category'] as String?,
         premium: json['premium'] == true,
@@ -112,7 +121,7 @@ class TemplateApi {
     return list
         .map((e) => TemplateSummary.fromJson(e as Map<String, dynamic>))
         .where((s) => s.published)
-        .where((s) => s.schemaVersion <= kSupportedSchemaVersion)
+        .where((s) => isTemplateSupported(s.schemaVersion, s.requires))
         .toList();
   }
 
