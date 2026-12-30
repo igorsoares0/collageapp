@@ -224,6 +224,7 @@ class SlotContent {
     return Panel(
       id: panel.id,
       backgroundColor: panel.backgroundColor,
+      backgroundGradient: panel.backgroundGradient,
       layers: [...panel.layers, ...added],
     );
   }

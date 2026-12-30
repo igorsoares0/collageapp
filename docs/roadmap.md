@@ -23,8 +23,8 @@ concorrentes do nicho também não têm.
 | 2 | Vídeo, fase 1: vídeo dentro de um slot, export MP4 por slide | [`feature-video-f1.md`](feature-video-f1.md) | concluída |
 | 3 | Filtros e ajustes de foto e vídeo (presets, brilho, contraste, saturação, temperatura, fade) | [`feature-filters.md`](feature-filters.md) | concluída |
 | 4 | Texto completo (espaçamento, entrelinha, contorno, sombra, fundo do texto) — app **e** editor web | [`feature-text.md`](feature-text.md) | concluída |
-| 5 | Fundo de slide em gradiente | — | a escrever |
-| 6 | Compartilhar direto no Instagram e no TikTok | — | a escrever |
+| 5 | Fundo de slide em gradiente (por slide e contínuo) — app **e** editor web | [`feature-gradient-and-share.md`](feature-gradient-and-share.md), Parte A | concluída |
+| 6 | Compartilhar direto no Instagram e no TikTok | [`feature-gradient-and-share.md`](feature-gradient-and-share.md), Parte B | spec pronta |
 | 7 | Vídeo, fase 2: export do carrossel como vídeo panorâmico rolando | — | a escrever |
 
 Duas melhorias pequenas podem entrar entre quaisquer itens:

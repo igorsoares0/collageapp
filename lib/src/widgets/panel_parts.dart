@@ -188,3 +188,33 @@ class PanelSlider extends StatelessWidget {
     ),
   );
 }
+
+/// A switch in the edition's ink.
+class PanelSwitch extends StatelessWidget {
+  final Key? switchKey;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  const PanelSwitch({
+    super.key,
+    this.switchKey,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Switch(
+      key: switchKey,
+      value: value,
+      activeThumbColor: colors.onInk,
+      activeTrackColor: colors.ink,
+      inactiveThumbColor: colors.ink,
+      inactiveTrackColor: colors.paper,
+      trackOutlineColor: WidgetStatePropertyAll(colors.ink),
+      trackOutlineWidth: const WidgetStatePropertyAll(1),
+      onChanged: onChanged,
+    );
+  }
+}

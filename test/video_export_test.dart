@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:collageapp/src/model/color_adjust.dart';
+import 'package:collageapp/src/model/fill.dart';
 import 'package:collageapp/src/model/slot_content.dart';
 import 'package:collageapp/src/model/template.dart';
 import 'package:collageapp/src/rendering/export.dart';
@@ -334,6 +335,61 @@ void main() {
         (await stage.pixels(0, const VideoMatte(color: black))).rgba,
       );
       expect(overlay.sublist(0, 4), [0, 0, 0, 255]);
+    });
+
+    testWidgets('a gradient background is opaque, the video still shows', (
+      tester,
+    ) async {
+      const video = Color(0xFF00C800);
+      final gradient = BackgroundGradient.of(135, const [
+        Color(0xFFF2C6B4),
+        Color(0xFF9DB4F0),
+      ]);
+      for (final across in [false, true]) {
+        final base = videoDocument(slides: 2, extra: [band()]);
+        final stage = Stage(
+          tester,
+          Document(
+            id: 'd',
+            schemaVersion: 4,
+            version: 1,
+            name: 'Doc',
+            aspectRatio: '4:5',
+            slideWidth: 400,
+            slideHeight: 500,
+            slideCount: 2,
+            gutter: 0,
+            slideBackgrounds: base.slideBackgrounds,
+            slideGradients: across ? const [] : [gradient, gradient],
+            spanGradient: across ? gradient : null,
+            layers: base.layers,
+          ),
+          placed(),
+        );
+        final overlay = matteOverlay(
+          (await stage.pixels(0, const VideoMatte(color: white))).rgba,
+          (await stage.pixels(0, const VideoMatte(color: black))).rgba,
+        );
+        final wanted = await stage.pixels(0, const VideoMatte(color: video));
+        int alphaAt(int x, int y) => overlay[(y * 400 + x) * 4 + 3];
+        for (final (x, y) in const [(0, 0), (399, 0), (0, 499), (399, 499)]) {
+          expect(alphaAt(x, y), 255);
+        }
+        expect(alphaAt(200, 180), 0, reason: 'the video itself');
+        // Overlay over the video is the slide as it should look.
+        var worst = 0.0;
+        for (var y = 0; y < 500; y++) {
+          for (var x = 0; x < 400; x++) {
+            final at = (y * 400 + x) * 4;
+            final under = 1 - overlay[at + 3] / 255;
+            for (final (c, v) in const [(0, 0x00), (1, 0xC8), (2, 0x00)]) {
+              final off = overlay[at + c] + v * under - wanted.rgba[at + c];
+              if (off.abs() > worst) worst = off.abs();
+            }
+          }
+        }
+        expect(worst, lessThan(3));
+      }
     });
 
     testWidgets('photos and the cover are untouched by the matte', (

@@ -316,7 +316,6 @@ class _TextLookPanelState extends State<TextLookPanel> {
     required ValueChanged<bool> onChanged,
   }) {
     final locked = !widget.isPro && !known;
-    final colors = context.colors;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: SizedBox(
@@ -328,15 +327,9 @@ class _TextLookPanelState extends State<TextLookPanel> {
               const SizedBox(width: 10),
               ProMark(visible: locked),
               const Spacer(),
-              Switch(
-                key: ValueKey('style-switch-${label.toLowerCase()}'),
+              PanelSwitch(
+                switchKey: ValueKey('style-switch-${label.toLowerCase()}'),
                 value: on,
-                activeThumbColor: colors.onInk,
-                activeTrackColor: colors.ink,
-                inactiveThumbColor: colors.ink,
-                inactiveTrackColor: colors.paper,
-                trackOutlineColor: WidgetStatePropertyAll(colors.ink),
-                trackOutlineWidth: const WidgetStatePropertyAll(1),
                 onChanged: (next) =>
                     next && locked ? widget.onLocked() : onChanged(next),
               ),

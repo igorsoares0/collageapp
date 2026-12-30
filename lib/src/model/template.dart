@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'fill.dart';
 import 'text_look.dart';
 
 /// Highest template schema this renderer understands. Templates above this
@@ -15,11 +16,16 @@ const int kSupportedSchemaVersion = 3;
 class Panel {
   final String id;
   final Color backgroundColor;
+
+  /// Painted instead of [backgroundColor], which stays as what a renderer that
+  /// doesn't know gradients falls back to.
+  final BackgroundGradient? backgroundGradient;
   final List<Layer> layers;
 
   const Panel({
     required this.id,
     required this.backgroundColor,
+    this.backgroundGradient,
     required this.layers,
   });
 
@@ -30,6 +36,9 @@ class Panel {
       backgroundColor: bg is String
           ? parseHexColor(bg)
           : const Color(0xFFFFFFFF),
+      backgroundGradient: BackgroundGradient.fromJson(
+        json['backgroundGradient'],
+      ),
       layers: _parseLayers(json['layers']),
     );
   }
@@ -37,6 +46,8 @@ class Panel {
   Map<String, dynamic> toJson() => {
     'id': id,
     'backgroundColor': colorToHex(backgroundColor),
+    if (backgroundGradient != null)
+      'backgroundGradient': backgroundGradient!.toJson(),
     'layers': [for (final l in layers) l.toJson()],
   };
 
@@ -122,6 +133,9 @@ class Template {
           backgroundColor: bg is String
               ? parseHexColor(bg)
               : const Color(0xFFFFFFFF),
+          backgroundGradient: BackgroundGradient.fromJson(
+            canvas['backgroundGradient'],
+          ),
           layers: _parseLayers(json['layers']),
         ),
       ];
@@ -189,6 +203,14 @@ class Document {
   /// The one naturally per-slide datum. Length == [slideCount].
   final List<Color> slideBackgrounds;
 
+  /// Each slide's gradient, painted instead of its colour; null = solid. As
+  /// long as [slideBackgrounds], or shorter when the rest are all solid.
+  final List<BackgroundGradient?> slideGradients;
+
+  /// One gradient across the whole document, over every slide's own background
+  /// (which stays put, for when this is turned off).
+  final BackgroundGradient? spanGradient;
+
   /// Continuous coordinates: 0 .. [contentWidth]. No layer carries a slide
   /// index — see slide_aware.dart, where that is derived from geometry.
   final List<Layer> layers;
@@ -204,6 +226,8 @@ class Document {
     required this.slideCount,
     required this.gutter,
     required this.slideBackgrounds,
+    this.slideGradients = const [],
+    this.spanGradient,
     required this.layers,
   });
 
@@ -222,9 +246,26 @@ class Document {
       ? slideBackgrounds[i]
       : const Color(0xFFFFFFFF);
 
+  /// Slide [i]'s OWN gradient, whether or not [spanGradient] hides it.
+  BackgroundGradient? gradientFor(int i) =>
+      i >= 0 && i < slideGradients.length ? slideGradients[i] : null;
+
+  /// The whole document, gutters included: what [spanGradient] fills.
+  Rect get bounds => Rect.fromLTWH(0, 0, contentWidth, slideHeight);
+
+  /// What shows at the centre of slide [i], whichever background paints it.
+  Color backdropAt(int i) {
+    final slide = slideRect(i);
+    if (spanGradient case final span?) {
+      return span.colorAt(slide.center, bounds);
+    }
+    return gradientFor(i)?.colorAt(slide.center, slide) ?? backgroundFor(i);
+  }
+
   factory Document.fromJson(Map<String, dynamic> json) {
     final canvas = json['canvas'] as Map<String, dynamic>;
     final backgrounds = json['slideBackgrounds'];
+    final gradients = json['slideGradients'];
     return Document(
       id: json['id'] as String,
       schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 4,
@@ -241,6 +282,10 @@ class Document {
                 b is String ? parseHexColor(b) : const Color(0xFFFFFFFF),
             ]
           : const [],
+      slideGradients: gradients is List
+          ? [for (final g in gradients) BackgroundGradient.fromJson(g)]
+          : const [],
+      spanGradient: BackgroundGradient.fromJson(json['spanGradient']),
       layers: _parseLayers(json['layers']),
     );
   }
@@ -258,6 +303,9 @@ class Document {
       'gutter': gutter,
     },
     'slideBackgrounds': [for (final c in slideBackgrounds) colorToHex(c)],
+    if (slideGradients.any((g) => g != null))
+      'slideGradients': [for (final g in slideGradients) g?.toJson()],
+    if (spanGradient != null) 'spanGradient': spanGradient!.toJson(),
     'layers': [for (final l in layers) l.toJson()],
   };
 

@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'fill.dart';
 import 'template.dart';
 import 'slot_content.dart';
 
@@ -61,6 +62,7 @@ MigrationResult migrateToV4(Template template, SlotContent content) {
 
   final layers = <Layer>[];
   final backgrounds = <Color>[];
+  final gradients = <BackgroundGradient?>[];
 
   for (final (i, panel) in panels.indexed) {
     final offsetX = i * slideWidth;
@@ -81,7 +83,10 @@ MigrationResult migrateToV4(Template template, SlotContent content) {
       layers.add(translateLayerX(layer, offsetX));
     }
 
-    backgrounds.add(content.backgroundFor(panel.id) ?? panel.backgroundColor);
+    // A colour the user picked replaces the panel's gradient too.
+    final picked = content.backgroundFor(panel.id);
+    backgrounds.add(picked ?? panel.backgroundColor);
+    gradients.add(picked == null ? panel.backgroundGradient : null);
   }
 
   final document = Document(
@@ -95,6 +100,7 @@ MigrationResult migrateToV4(Template template, SlotContent content) {
     slideCount: panels.length,
     gutter: 0,
     slideBackgrounds: backgrounds,
+    slideGradients: gradients,
     layers: layers,
   );
 

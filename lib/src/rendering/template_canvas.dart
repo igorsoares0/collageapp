@@ -15,6 +15,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../model/asset_record.dart';
+import '../model/fill.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
 import '../model/text_look.dart';
@@ -485,6 +486,7 @@ class PanelCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final visibleLayers = _visibleLayers(panel);
+    final picked = content.backgroundFor(panel.id);
     return FittedBox(
       child: SizedBox(
         width: canvasWidth,
@@ -509,15 +511,15 @@ class PanelCanvas extends StatelessWidget {
                   child: Stack(
                     children: [
                       // Panel background: the user's per-panel override if
-                      // set, else the panel's own backgroundColor.
+                      // set, else the panel's own.
                       Positioned.fill(
-                        child: ColoredBox(
+                        child: _background(
                           key: const ValueKey('canvas-background'),
-                          color: _backdrop(
-                            content.backgroundFor(panel.id) ??
-                                panel.backgroundColor,
-                            videoMatte,
-                          ),
+                          color: picked ?? panel.backgroundColor,
+                          gradient: picked == null
+                              ? panel.backgroundGradient
+                              : null,
+                          matte: videoMatte,
                         ),
                       ),
                       for (final layer in visibleLayers)
@@ -780,18 +782,28 @@ class CanvasView extends StatelessWidget {
                     clipBehavior: Clip.none,
                     children: [
                       // Backgrounds are the one naturally per-slide datum, so
-                      // they are painted per slide rect rather than as one fill.
-                      for (var i = 0; i < document.slideCount; i++)
+                      // they are painted per slide rect rather than as one fill
+                      // — unless one gradient runs across them all, which has
+                      // to be a single fill to have no seams.
+                      if (document.spanGradient case final span?)
                         Positioned.fromRect(
-                          rect: document.slideRect(i),
-                          child: ColoredBox(
-                            key: ValueKey('slide-background-$i'),
-                            color: _backdrop(
-                              document.backgroundFor(i),
-                              videoMatte,
+                          rect: document.bounds,
+                          child: CustomPaint(
+                            key: const ValueKey('span-background'),
+                            painter: GradientPainter(span),
+                          ),
+                        )
+                      else
+                        for (var i = 0; i < document.slideCount; i++)
+                          Positioned.fromRect(
+                            rect: document.slideRect(i),
+                            child: _background(
+                              key: ValueKey('slide-background-$i'),
+                              color: document.backgroundFor(i),
+                              gradient: document.gradientFor(i),
+                              matte: videoMatte,
                             ),
                           ),
-                        ),
                       for (final layer in _visibleLayers)
                         _LayerWidget(
                           layer: layer,
@@ -873,6 +885,33 @@ class CanvasView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A slide's own background: its [gradient] if it has one, else its [color].
+/// Gradients are always opaque, so a matte capture needs nothing special there.
+Widget _background({
+  required Key key,
+  required Color color,
+  required BackgroundGradient? gradient,
+  required VideoMatte? matte,
+}) => gradient == null
+    ? ColoredBox(key: key, color: _backdrop(color, matte))
+    : CustomPaint(key: key, painter: GradientPainter(gradient));
+
+/// Fills its box with [gradient].
+class GradientPainter extends CustomPainter {
+  final BackgroundGradient gradient;
+
+  const GradientPainter(this.gradient);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..shader = gradient.shader(rect));
+  }
+
+  @override
+  bool shouldRepaint(GradientPainter old) => old.gradient != gradient;
 }
 
 /// A background for the matte captures must be opaque: a see-through one would

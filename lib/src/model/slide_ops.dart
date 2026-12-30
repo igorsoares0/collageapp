@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'fill.dart';
 import 'migrate_v4.dart' show translateLayerX;
 import 'slide_aware.dart';
 import 'template.dart';
@@ -24,11 +25,15 @@ List<Layer> spanningLayers(Document doc) => [
     if (doc.spansSlides(l)) l,
 ];
 
+/// [doc] with what is given replaced. [spanGradient] is a thunk so that null can
+/// mean "none".
 Document _rebuild(
   Document doc, {
-  required int slideCount,
-  required List<Color> slideBackgrounds,
-  required List<Layer> layers,
+  int? slideCount,
+  List<Color>? slideBackgrounds,
+  List<BackgroundGradient?>? slideGradients,
+  BackgroundGradient? Function()? spanGradient,
+  List<Layer>? layers,
 }) => Document(
   id: doc.id,
   schemaVersion: doc.schemaVersion,
@@ -37,11 +42,18 @@ Document _rebuild(
   aspectRatio: doc.aspectRatio,
   slideWidth: doc.slideWidth,
   slideHeight: doc.slideHeight,
-  slideCount: slideCount,
+  slideCount: slideCount ?? doc.slideCount,
   gutter: doc.gutter,
-  slideBackgrounds: slideBackgrounds,
-  layers: layers,
+  slideBackgrounds: slideBackgrounds ?? doc.slideBackgrounds,
+  slideGradients: slideGradients ?? doc.slideGradients,
+  spanGradient: spanGradient == null ? doc.spanGradient : spanGradient(),
+  layers: layers ?? doc.layers,
 );
+
+/// One entry per slide, whatever the document came with.
+List<BackgroundGradient?> _gradients(Document doc) => [
+  for (var i = 0; i < doc.slideCount; i++) doc.gradientFor(i),
+];
 
 /// Inserts an empty slide at [at] (defaults to the end).
 ///
@@ -70,6 +82,7 @@ Document addSlide(
     doc,
     slideCount: doc.slideCount + 1,
     slideBackgrounds: backgrounds,
+    slideGradients: _gradients(doc)..insert(index, null),
     layers: layers,
   );
 }
@@ -104,6 +117,7 @@ Document removeSlide(Document doc, int index) {
     doc,
     slideCount: doc.slideCount - 1,
     slideBackgrounds: backgrounds,
+    slideGradients: _gradients(doc)..removeAt(index),
     layers: layers,
   );
 }
@@ -150,32 +164,51 @@ Document reorderSlide(Document doc, int from, int to) {
 
   return _rebuild(
     doc,
-    slideCount: doc.slideCount,
     slideBackgrounds: backgrounds,
+    slideGradients: [for (final old in order) doc.gradientFor(old)],
     layers: layers,
   );
 }
 
-/// Repaints slide [index].
-Document setSlideBackground(Document doc, int index, Color color) {
+/// Paints slide [index] a solid [color]. Its gradient goes, and so does the one
+/// across all slides: under either, the colour just picked wouldn't show.
+Document setSlideBackground(Document doc, int index, Color color) =>
+    _paintSlide(doc, index, color, null);
+
+/// Paints slide [index] with [gradient]. Its first colour becomes the slide's
+/// solid one, for renderers that know no gradients.
+Document setSlideGradient(
+  Document doc,
+  int index,
+  BackgroundGradient gradient,
+) => _paintSlide(doc, index, gradient.fallback, gradient);
+
+Document _paintSlide(
+  Document doc,
+  int index,
+  Color color,
+  BackgroundGradient? gradient,
+) {
   if (index < 0 || index >= doc.slideCount) return doc;
-  final backgrounds = [
-    for (var i = 0; i < doc.slideCount; i++)
-      i == index ? color : doc.backgroundFor(i),
-  ];
   return _rebuild(
     doc,
-    slideCount: doc.slideCount,
-    slideBackgrounds: backgrounds,
-    layers: doc.layers,
+    slideBackgrounds: [
+      for (var i = 0; i < doc.slideCount; i++)
+        i == index ? color : doc.backgroundFor(i),
+    ],
+    slideGradients: _gradients(doc)..[index] = gradient,
+    spanGradient: () => null,
   );
 }
+
+/// Runs [gradient] across the whole document, or stops doing so (null), which
+/// brings every slide's own background back.
+Document setSpanGradient(Document doc, BackgroundGradient? gradient) =>
+    _rebuild(doc, spanGradient: () => gradient);
 
 /// Removes the layer with [layerId], if present.
 Document removeLayer(Document doc, String layerId) => _rebuild(
   doc,
-  slideCount: doc.slideCount,
-  slideBackgrounds: doc.slideBackgrounds,
   layers: [
     for (final l in doc.layers)
       if (l.id != layerId) l,
@@ -187,12 +220,8 @@ Document removeLayer(Document doc, String layerId) => _rebuild(
 /// For layers whose x is ALREADY in continuous space — duplicating an existing
 /// element, or anything derived from one. Using [addLayerToSlide] for those
 /// would add the slide offset a second time and fling the copy off to the right.
-Document appendLayer(Document doc, Layer layer) => _rebuild(
-  doc,
-  slideCount: doc.slideCount,
-  slideBackgrounds: doc.slideBackgrounds,
-  layers: [...doc.layers, layer],
-);
+Document appendLayer(Document doc, Layer layer) =>
+    _rebuild(doc, layers: [...doc.layers, layer]);
 
 /// Restacks slide [slide]'s layers into [orderedIds] (index 0 = bottom).
 ///
@@ -226,12 +255,7 @@ Document reorderLayersInSlide(
   for (var i = 0; i < layers.length; i++) {
     if (doc.slideOf(layers[i]) == slide) layers[i] = restacked[next++];
   }
-  return _rebuild(
-    doc,
-    slideCount: doc.slideCount,
-    slideBackgrounds: doc.slideBackgrounds,
-    layers: layers,
-  );
+  return _rebuild(doc, layers: layers);
 }
 
 /// Appends [layer] to the document, positioning it relative to slide [slide].
@@ -243,8 +267,6 @@ Document addLayerToSlide(Document doc, int slide, Layer layer) {
   final index = slide.clamp(0, doc.slideCount - 1);
   return _rebuild(
     doc,
-    slideCount: doc.slideCount,
-    slideBackgrounds: doc.slideBackgrounds,
     // Appended last: index 0 is the bottom of the stack, so a new element
     // lands on top, matching the panel model's addedLayers behaviour.
     layers: [...doc.layers, translateLayerX(layer, index * doc.slidePitch)],

@@ -4,7 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../rendering/template_canvas.dart' show googleFontsResolver;
 import '../theme.dart';
 import 'color_picker.dart';
-import 'editor_toolbar.dart' show ContextBarHeader, ContextBarShell;
+import 'editor_toolbar.dart' show ContextBarHeader;
 import 'layer_ui.dart';
 
 /// Typefaces offered for text slots. Mirrors the editor's EDITOR_FONTS so a
@@ -222,11 +222,15 @@ class TextStyleBar extends StatelessWidget {
 /// "any colour" affordance.
 class ColorRow extends StatelessWidget {
   final Color currentColor;
+
+  /// False when something else shows in its place, so no chip is marked.
+  final bool inUse;
   final ValueChanged<Color> onColor;
 
   const ColorRow({
     super.key,
     required this.currentColor,
+    this.inUse = true,
     required this.onColor,
   });
 
@@ -246,13 +250,13 @@ class ColorRow extends StatelessWidget {
           for (final color in kColorChoices)
             _ColorChip(
               color: color,
-              selected: color.toARGB32() == currentColor.toARGB32(),
+              selected: inUse && color.toARGB32() == currentColor.toARGB32(),
               onTap: () => onColor(color),
             ),
           const SizedBox(width: 4),
           ColorTrigger(
             color: currentColor,
-            selected: !onPalette,
+            selected: inUse && !onPalette,
             onTap: () => showColorPickerSheet(
               context: context,
               initialColor: currentColor,
@@ -342,36 +346,6 @@ class _BoldToggle extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Contextual bar for the toolbar's Colour action: recolour the focused
-/// slide's background (a user override of the template's background,
-/// included in the export).
-class BackgroundColorBar extends StatelessWidget {
-  final Color currentColor;
-  final ValueChanged<Color> onColor;
-  final VoidCallback onDone;
-  final String? slideLabel;
-
-  const BackgroundColorBar({
-    super.key,
-    required this.currentColor,
-    required this.onColor,
-    required this.onDone,
-    this.slideLabel,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ContextBarShell(
-      title: slideLabel == null ? 'Background' : 'Background · $slideLabel',
-      onDone: onDone,
-      child: Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: ColorRow(currentColor: currentColor, onColor: onColor),
       ),
     );
   }

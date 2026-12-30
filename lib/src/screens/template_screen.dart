@@ -35,6 +35,7 @@ import 'export_screen.dart';
 import 'paywall_screen.dart';
 import 'trim_screen.dart';
 import '../widgets/adjust_panel.dart';
+import '../widgets/background_bar.dart';
 import '../widgets/clip_player.dart';
 import '../widgets/editor_toolbar.dart';
 import '../widgets/grid_style_bar.dart';
@@ -690,9 +691,8 @@ class _TemplateScreenState extends State<TemplateScreen>
   void _addTextLayer() {
     final slide = _focusedSlide;
     final token = _uniqueToken('text');
-    final bg = _doc.backgroundFor(slide);
     // Pick a default ink that reads against the current background.
-    final color = bg.computeLuminance() > 0.5
+    final color = _doc.backdropAt(slide).computeLuminance() > 0.5
         ? const Color(0xFF111111)
         : const Color(0xFFFAFAFA);
     final width = _doc.slideWidth * 0.8;
@@ -3069,16 +3069,34 @@ class _TemplateScreenState extends State<TemplateScreen>
     }
     if (_backgroundMode) {
       final slide = _focusedSlide;
+      final span = _doc.spanGradient;
       return BackgroundColorBar(
         key: const ValueKey('bar-background'),
         slideLabel: 'Slide ${twoDigits(slide + 1)}',
         currentColor: _doc.backgroundFor(slide),
+        gradient: span ?? _doc.gradientFor(slide),
+        spanning: span != null,
+        isPro: _entitlements.isPro.value,
+        onLocked: _requirePro,
         // Per-slide backgrounds are the one naturally per-slide datum, so this
         // is a structural edit on the document rather than an overlay override.
         onColor: (color) => _editDoc(
           setSlideBackground(_doc, slide, color),
           coalesce: 'bg:$slide',
         ),
+        onGradient: (gradient, {coalesce}) => _editDoc(
+          span == null
+              ? setSlideGradient(_doc, slide, gradient)
+              : setSpanGradient(_doc, gradient),
+          coalesce: coalesce == null
+              ? null
+              : 'gradient:${span == null ? slide : 'all'}:$coalesce',
+        ),
+        // One slide has nothing to run across (unless the others were deleted
+        // with the gradient still on).
+        onSpan: _doc.slideCount > 1 || span != null
+            ? (gradient) => _editDoc(setSpanGradient(_doc, gradient))
+            : null,
         onDone: _closeContextBar,
       );
     }

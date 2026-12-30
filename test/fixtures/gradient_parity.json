@@ -1,0 +1,18 @@
+{
+  "_note": "Shared contract for linear gradient backgrounds: where the gradient line starts and ends, in pixels, for a rectangle and a CSS angle (0 = up, clockwise). This file is byte-identical in collageweb (lib/template/gradient-parity.json) and collageapp (test/fixtures/gradient_parity.json). lib/template/gradient.ts and lib/src/model/fill.dart each verify themselves against it, within 0.001 px.",
+  "cases": [
+    {"name": "0 goes up", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 0, "start": {"x": 540.0, "y": 1350.0}, "end": {"x": 540.0, "y": 0.0}},
+    {"name": "90 goes right", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 90, "start": {"x": 0.0, "y": 675.0}, "end": {"x": 1080.0, "y": 675.0}},
+    {"name": "180 goes down", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 180, "start": {"x": 540.0, "y": 0.0}, "end": {"x": 540.0, "y": 1350.0}},
+    {"name": "270 goes left", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 270, "start": {"x": 1080.0, "y": 675.0}, "end": {"x": 0.0, "y": 675.0}},
+    {"name": "360 is 0 again", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 360, "start": {"x": 540.0, "y": 1350.0}, "end": {"x": 540.0, "y": 0.0}},
+    {"name": "135 on a square is corner to corner", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1080}, "angle": 135, "start": {"x": 0.0, "y": 0.0}, "end": {"x": 1080.0, "y": 1080.0}},
+    {"name": "135 on 4:5", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 135, "start": {"x": -67.5, "y": 67.5}, "end": {"x": 1147.5, "y": 1282.5}},
+    {"name": "45 on 9:16", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1920}, "angle": 45, "start": {"x": -210.0, "y": 1710.0}, "end": {"x": 1290.0, "y": 210.0}},
+    {"name": "30 on 9:16", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1920}, "angle": 30, "start": {"x": -10.6922, "y": 1913.8269}, "end": {"x": 1090.6922, "y": 6.1731}},
+    {"name": "200 on 4:5", "rect": {"x": 0, "y": 0, "width": 1080, "height": 1350}, "angle": 200, "start": {"x": 820.1088, "y": -94.5927}, "end": {"x": 259.8912, "y": 1444.5927}},
+    {"name": "the second slide of a carousel", "rect": {"x": 1080, "y": 0, "width": 1080, "height": 1350}, "angle": 135, "start": {"x": 1012.5, "y": 67.5}, "end": {"x": 2227.5, "y": 1282.5}},
+    {"name": "three slides as one, at 90", "rect": {"x": 0, "y": 0, "width": 3240, "height": 1350}, "angle": 90, "start": {"x": 0.0, "y": 675.0}, "end": {"x": 3240.0, "y": 675.0}},
+    {"name": "three slides as one, at 135", "rect": {"x": 0, "y": 0, "width": 3240, "height": 1350}, "angle": 135, "start": {"x": 472.5, "y": -472.5}, "end": {"x": 2767.5, "y": 1822.5}}
+  ]
+}
