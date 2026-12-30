@@ -29,7 +29,7 @@ concorrentes do nicho também não têm.
 
 Duas melhorias pequenas podem entrar entre quaisquer itens:
 
-- Exportar só os slides escolhidos.
+- Exportar só os slides escolhidos: concluída.
 - Busca no seletor de stickers e molduras.
 
 ### Notas por item
