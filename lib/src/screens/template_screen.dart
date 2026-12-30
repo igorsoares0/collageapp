@@ -18,6 +18,7 @@ import '../model/asset_record.dart';
 import '../model/color_adjust.dart';
 import '../model/migrate_v4.dart';
 import '../model/photo_slots.dart';
+import '../model/scroll_timeline.dart' show ScrollOptions;
 import '../model/slide_aware.dart';
 import '../model/slide_ops.dart';
 import '../model/slot_content.dart';
@@ -262,6 +263,9 @@ class _TemplateScreenState extends State<TemplateScreen>
   bool _dirty = false;
   bool _saveErrorShown = false;
   Timer? _saveTimer;
+
+  /// What the export screen's scroll video is set to; part of the project.
+  ScrollOptions? _scrollVideo;
   // Disambiguates photo file names picked within the same millisecond.
   int _imageSeq = 0;
 
@@ -340,6 +344,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       document: document,
       content: _content,
       migrated: false,
+      scrollVideo: _scrollVideo,
     );
     store.saveDocument(project).catchError((_) {
       _dirty = true;
@@ -1287,6 +1292,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       // Resuming: already continuous (migrated on read if the file was v3).
       _projectId = project.id;
       _content = project.content;
+      _scrollVideo = project.scrollVideo;
       _documentLoad = Future.value(project.document);
     } else if (widget.draft != null) {
       _documentLoad = Future.value(_documentFrom(widget.draft!));
@@ -1934,7 +1940,15 @@ class _TemplateScreenState extends State<TemplateScreen>
           document: _doc,
           videos: videoSlides,
           videoService: _video,
+          entitlements: _entitlements,
           projectSaved: widget.projects != null,
+          scrollOptions: _scrollVideo,
+          onScrollOptions: (options) {
+            _scrollVideo = options;
+            // Not an edit: on its own it doesn't make a project of a template
+            // that was only looked at.
+            if (mounted && _projectId != null) _markDirty();
+          },
         ),
       ),
     );

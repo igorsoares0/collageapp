@@ -9,15 +9,22 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../api/direct_share.dart';
+import '../api/entitlements.dart';
 import '../api/gallery_saver.dart';
 import '../api/video_service.dart';
+import '../model/scroll_timeline.dart';
 import '../model/template.dart';
+import '../model/video_clip.dart' show formatClock;
 import '../rendering/export.dart';
+import '../rendering/scroll_video.dart';
 import '../rendering/video_export.dart';
 import '../theme.dart';
 import '../widgets/clip_player.dart';
+import '../widgets/color_picker.dart';
 import '../widgets/layer_ui.dart';
+import '../widgets/panel_parts.dart';
 import '../widgets/template_meta.dart';
+import 'paywall_screen.dart';
 
 /// The export, as its own place: first "developing" — each slide fades into
 /// its frame as its PNG is encoded, with a count and a hairline progress —
@@ -28,6 +35,10 @@ import '../widgets/template_meta.dart';
 /// A slide holding a video comes out as an MP4 and the others as PNGs, in
 /// carousel order. The PNGs are all cut first, so the big raster can go before
 /// the videos, one at a time, take their while.
+///
+/// Once ready, Pro users can also turn the whole carousel into ONE video that
+/// scrolls from slide to slide ([ScrollVideoMaker]), made only when asked for
+/// and sent out by the same buttons.
 ///
 /// Takes over a [DocumentRaster] the editor captured while it was still on
 /// screen (a covered route isn't painted, so the raster must come first);
@@ -45,8 +56,15 @@ class ExportScreen extends StatefulWidget {
   /// Opens Instagram and TikTok. Null = the platform's.
   final DirectShare? directShare;
 
+  /// Whether the scroll video is unlocked. Null = a free user.
+  final EntitlementsService? entitlements;
+
   /// Whether the work is auto-saved as a project (the footnote says so).
   final bool projectSaved;
+
+  /// What the scroll video starts set to, and who keeps it when that changes.
+  final ScrollOptions? scrollOptions;
+  final ValueChanged<ScrollOptions>? onScrollOptions;
 
   const ExportScreen({
     super.key,
@@ -55,7 +73,10 @@ class ExportScreen extends StatefulWidget {
     this.videos = const [],
     this.videoService,
     this.directShare,
+    this.entitlements,
     this.projectSaved = false,
+    this.scrollOptions,
+    this.onScrollOptions,
   });
 
   @override
@@ -78,6 +99,8 @@ class _ExportScreenState extends State<ExportScreen> {
   late final int _count = widget.document.slideCount;
   late final VideoService _video = widget.videoService ?? VideoService();
   late final DirectShare _direct = widget.directShare ?? DirectShare();
+  late final EntitlementsService _entitlements =
+      widget.entitlements ?? EntitlementsService();
 
   /// Slide index → its video.
   late final Map<int, VideoSlide> _videos = {
@@ -89,6 +112,19 @@ class _ExportScreenState extends State<ExportScreen> {
 
   /// Pictures of the video slides, shown while their videos are encoded.
   final Map<int, Uint8List> _stills = {};
+
+  /// What lies between the slides, for the scroll video.
+  final List<Uint8List?> _gutters = [];
+
+  /// Showing the scroll video rather than the slides.
+  bool _scrollMode = false;
+  late ScrollOptions _options = widget.scrollOptions ?? const ScrollOptions();
+
+  /// The last scroll video made, and what it was made with.
+  ({ScrollOptions options, String path})? _made;
+
+  /// How far along the one being made is; null when none is.
+  double? _making;
 
   /// The video being encoded: its slide, and how far along it is.
   int? _encoding;
@@ -116,6 +152,28 @@ class _ExportScreenState extends State<ExportScreen> {
 
   bool get _ready => _done.length == _count && _error == null;
 
+  bool get _busy => _sharing || _saving || _making != null;
+
+  /// [_options] as this document can have them: the camera never rests in
+  /// Smooth, so a video would have nowhere to play.
+  ScrollOptions get _scrollOptions =>
+      _videos.isEmpty ? _options : _options.copyWith(style: ScrollStyle.swipe);
+
+  /// The scroll video on show: the one made, while it is what is asked for.
+  String? get _scrollPath =>
+      _made?.options == _scrollOptions ? _made?.path : null;
+
+  /// What the buttons save and share.
+  List<({String name, _Item item})> get _outputs => [
+    if (_scrollMode)
+      (
+        name: '${widget.document.id}_scroll',
+        item: _Item(_done[0]!.still, _scrollPath!),
+      )
+    else
+      for (var i = 0; i < _count; i++) (name: _name(i), item: _done[i]!),
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -141,6 +199,7 @@ class _ExportScreenState extends State<ExportScreen> {
     for (final item in _done.values) {
       if (item.videoPath case final path?) _deleteVideo(path);
     }
+    if (_made case final made?) _deleteVideo(made.path);
     _folder?.delete(recursive: true).ignore();
   }
 
@@ -160,6 +219,12 @@ class _ExportScreenState extends State<ExportScreen> {
               _done[slide] = _Item(png);
             }
           });
+        }
+        for (var i = 1; i < _count; i++) {
+          _gutters.add(
+            await encodeGutter(widget.raster, widget.document, i - 1),
+          );
+          if (!mounted) return;
         }
       } finally {
         // The raster is the whole document at full size (tens of MB) — gone
@@ -209,10 +274,119 @@ class _ExportScreenState extends State<ExportScreen> {
     return path != null;
   }
 
+  /// The Scroll video tab; for a free user, the paywall.
+  Future<void> _openScroll() async {
+    if (!_entitlements.isPro.value) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PaywallScreen(entitlements: _entitlements),
+        ),
+      );
+      if (!mounted || !_entitlements.isPro.value) return;
+    }
+    _setMode(scroll: true);
+  }
+
+  void _setMode({required bool scroll}) {
+    if (scroll == _scrollMode) return;
+    _current.value = 0;
+    setState(() {
+      _scrollMode = scroll;
+      // Or the button would say "Saved" of something else.
+      _savedCount = 0;
+    });
+  }
+
+  void _setOptions(ScrollOptions options) {
+    if (options == _options) return;
+    setState(() {
+      _options = options;
+      _savedCount = 0;
+    });
+    widget.onScrollOptions?.call(options);
+  }
+
+  ScrollVideoMaker get _maker => ScrollVideoMaker(
+    document: widget.document,
+    slides: [for (var i = 0; i < _count; i++) _done[i]!.still],
+    gutters: _gutters,
+    videos: _videos,
+    service: _video,
+  );
+
+  Future<void> _makeScroll() async {
+    final maker = _maker;
+    final options = _scrollOptions;
+    final refusal = scrollRefusal(scrollLength(maker.timeline(options)));
+    if (refusal != null) {
+      showLayerMessage(context, refusal);
+      return;
+    }
+    final id = 'scroll_${DateTime.now().microsecondsSinceEpoch}';
+    // Cancelled, or left: someone else's turn, or nobody's.
+    bool over() => !mounted || _jobId != id;
+    // Drawing the pictures is the shorter part.
+    const drawing = .25;
+    void report(double progress) {
+      if (!over()) setState(() => _making = progress);
+    }
+
+    _jobId = id;
+    setState(() => _making = 0);
+    String? path;
+    Directory? folder;
+    try {
+      folder = await _direct.createFolder();
+      final job = await maker.prepare(
+        id: id,
+        options: options,
+        folder: folder,
+        cancelled: over,
+        onProgress: (p) => report(p * drawing),
+      );
+      if (job != null && !over()) {
+        path = await _video.exportScroll(
+          job,
+          onProgress: (p) => report(drawing + p * (1 - drawing)),
+        );
+      }
+    } catch (_) {
+      // No room for the pictures, most likely.
+    } finally {
+      folder?.delete(recursive: true).ignore();
+    }
+    if (!mounted || over()) {
+      // It finished in the same breath.
+      if (path != null) _deleteVideo(path);
+      return;
+    }
+    _jobId = null;
+    if (path == null) {
+      setState(() => _making = null);
+      showLayerMessage(context, "Couldn't make the video. Try again.");
+      return;
+    }
+    if (_made case final old?) _deleteVideo(old.path);
+    setState(() {
+      _making = null;
+      _made = (options: options, path: path!);
+      _savedCount = 0;
+    });
+    HapticFeedback.lightImpact();
+  }
+
+  void _cancelScroll() {
+    if (_jobId case final id?) _video.cancelExport(id);
+    _jobId = null;
+    setState(() => _making = null);
+  }
+
   double get _slideAspect =>
       widget.document.slideWidth / widget.document.slideHeight;
 
   void _trackCurrent() {
+    // Two while the slides fade out and back in.
+    if (_scroll.positions.length != 1) return;
     const gap = 12.0;
     final w = 230 * _slideAspect + gap;
     final i = (_scroll.offset / w).round().clamp(0, _count - 1);
@@ -223,17 +397,18 @@ class _ExportScreenState extends State<ExportScreen> {
       _count == 1 ? widget.document.id : '${widget.document.id}_${i + 1}';
 
   Future<void> _share() async {
+    final outputs = _outputs;
     setState(() => _sharing = true);
     try {
       final files = [
-        for (var i = 0; i < _count; i++)
-          if (_done[i]!.videoPath case final path?)
-            XFile(path, mimeType: _done[i]!.mime)
+        for (final (name: _, :item) in outputs)
+          if (item.videoPath case final path?)
+            XFile(path, mimeType: item.mime)
           else
-            XFile.fromData(_done[i]!.still, mimeType: _done[i]!.mime),
+            XFile.fromData(item.still, mimeType: item.mime),
       ];
       final names = [
-        for (var i = 0; i < _count; i++) '${_name(i)}.${_done[i]!.extension}',
+        for (final (:name, :item) in outputs) '$name.${item.extension}',
       ];
       // fileNameOverrides is REQUIRED with XFile.fromData: cross_file drops
       // the name off-web, share_plus then invents one whose uuid-v1 slice is
@@ -253,11 +428,10 @@ class _ExportScreenState extends State<ExportScreen> {
     }
   }
 
-  /// Opens [target] with every slide, in carousel order.
+  /// Opens [target] with every slide, in carousel order, or the scroll video.
   Future<void> _shareTo(ShareTarget target) async {
-    final refusal = target.refusal([
-      for (var i = 0; i < _count; i++) _done[i]!.mime,
-    ]);
+    final outputs = _outputs;
+    final refusal = target.refusal([for (final o in outputs) o.item.mime]);
     if (refusal != null) {
       showLayerMessage(context, refusal);
       return;
@@ -265,7 +439,9 @@ class _ExportScreenState extends State<ExportScreen> {
     setState(() => _sharing = true);
     var outcome = ShareOutcome.failed;
     try {
-      final files = _files ??= await _writeFiles();
+      final files = _scrollMode
+          ? [(path: outputs.single.item.videoPath!, mime: 'video/mp4')]
+          : _files ??= await _writeFiles();
       // Left while the files were being written: don't open anything now.
       if (!mounted) return;
       outcome = await _direct.shareTo(target, files);
@@ -305,10 +481,11 @@ class _ExportScreenState extends State<ExportScreen> {
     return files;
   }
 
-  /// Writes each slide straight into the device photo gallery, in carousel
+  /// Writes each slide, or the scroll video, straight into the device photo gallery, in carousel
   /// order. On Android 10+ this needs no runtime permission; older Androids
   /// and iOS get a one-time prompt via [Gal.requestAccess].
   Future<void> _saveToPhotos() async {
+    final outputs = _outputs;
     setState(() => _saving = true);
     try {
       if (!await Gal.requestAccess()) {
@@ -330,21 +507,13 @@ class _ExportScreenState extends State<ExportScreen> {
       // reads 1→2→3, with no wall-clock spacing.
       final base = DateTime.now();
       // Photos and videos go through the same sequence, so they interleave.
-      for (var i = _count - 1; i >= 0; i--) {
-        final item = _done[i]!;
+      for (var i = outputs.length - 1; i >= 0; i--) {
+        final (:name, :item) = outputs[i];
         final dateTaken = base.subtract(Duration(seconds: i));
         if (item.videoPath case final path?) {
-          await GallerySaver.saveVideo(
-            path,
-            name: _name(i),
-            dateTaken: dateTaken,
-          );
+          await GallerySaver.saveVideo(path, name: name, dateTaken: dateTaken);
         } else {
-          await GallerySaver.save(
-            item.still,
-            name: _name(i),
-            dateTaken: dateTaken,
-          );
+          await GallerySaver.save(item.still, name: name, dateTaken: dateTaken);
         }
       }
       HapticFeedback.mediumImpact();
@@ -383,7 +552,11 @@ class _ExportScreenState extends State<ExportScreen> {
                 height: 48,
                 child: Row(
                   children: [
-                    const Expanded(child: Eyebrow('Export')),
+                    Expanded(
+                      child: _ready && _count > 1
+                          ? _modes()
+                          : const Eyebrow('Export'),
+                    ),
                     if (_ready || _error != null)
                       IconButton(
                         icon: const Icon(Symbols.close),
@@ -407,7 +580,9 @@ class _ExportScreenState extends State<ExportScreen> {
                   child: _error != null
                       ? _failed()
                       : _ready
-                      ? _readyView()
+                      ? _scrollMode
+                            ? _scrollView()
+                            : _readyView()
                       : _developing(),
                 ),
               ),
@@ -587,65 +762,300 @@ class _ExportScreenState extends State<ExportScreen> {
         ),
         const SizedBox(height: 16),
         const Spacer(),
-        if (_targets.isNotEmpty) ...[
-          Row(
-            children: [
-              for (final (i, target) in _targets.indexed) ...[
-                if (i > 0) const SizedBox(width: 12),
-                Expanded(
-                  child: SecondaryButton(
-                    label: target.label,
-                    icon: switch (target) {
-                      ShareTarget.instagram => Symbols.photo_camera,
-                      ShareTarget.tiktok => Symbols.music_note,
-                    },
-                    dense: true,
-                    onPressed: _sharing || _saving
-                        ? null
-                        : () => _shareTo(target),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-        PrimaryButton(
-          label: 'Share',
-          icon: Symbols.ios_share,
-          onPressed: _sharing || _saving ? null : _share,
-        ),
-        const SizedBox(height: 12),
-        // A one-shot "Saved ✓" right after a save, then back to the label.
-        // Animation-driven (no Timer), so tests can settle it.
-        TweenAnimationBuilder<double>(
-          key: ValueKey(_savedCount),
-          tween: Tween(begin: _savedCount == 0 ? 1.0 : 0.0, end: 1.0),
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 1200),
-          builder: (context, t, _) => SecondaryButton(
-            label: t < 1 ? 'Saved to Photos ✓' : 'Save to Photos',
-            icon: t < 1 ? null : Symbols.download,
-            onPressed: _sharing || _saving ? null : _saveToPhotos,
-          ),
-        ),
+        ..._shareButtons(),
         const SizedBox(height: 18),
-        Text(
-          widget.projectSaved
-              ? 'Your project is saved — find it again in Projects.'
-              : _videos.isEmpty
+        _footnote(
+          _videos.isEmpty
               ? 'Full-size PNGs, one per slide.'
               : 'Full-size files, one per slide.',
-          textAlign: TextAlign.center,
-          style: AppType.sans(13.5, color: context.colors.inkSoft),
         ),
       ],
     );
-    // Fills the screen, the buttons at the bottom; scrolls where it is too short
-    // for them (a small phone, or large text).
+    return _page(const ValueKey('ready'), column);
+  }
+
+  Widget _footnote(String text) => Text(
+    widget.projectSaved
+        ? 'Your project is saved — find it again in Projects.'
+        : text,
+    textAlign: TextAlign.center,
+    style: AppType.sans(13.5, color: context.colors.inkSoft),
+  );
+
+  /// Instagram, TikTok, Share and Save to Photos, for what is on show.
+  List<Widget> _shareButtons() => [
+    if (_targets.isNotEmpty) ...[
+      Row(
+        children: [
+          for (final (i, target) in _targets.indexed) ...[
+            if (i > 0) const SizedBox(width: 12),
+            Expanded(
+              child: SecondaryButton(
+                label: target.label,
+                icon: switch (target) {
+                  ShareTarget.instagram => Symbols.photo_camera,
+                  ShareTarget.tiktok => Symbols.music_note,
+                },
+                dense: true,
+                onPressed: _sharing || _saving ? null : () => _shareTo(target),
+              ),
+            ),
+          ],
+        ],
+      ),
+      const SizedBox(height: 12),
+    ],
+    PrimaryButton(
+      label: 'Share',
+      icon: Symbols.ios_share,
+      onPressed: _sharing || _saving ? null : _share,
+    ),
+    const SizedBox(height: 12),
+    // A one-shot "Saved ✓" right after a save, then back to the label.
+    // Animation-driven (no Timer), so tests can settle it.
+    TweenAnimationBuilder<double>(
+      key: ValueKey(_savedCount),
+      tween: Tween(begin: _savedCount == 0 ? 1.0 : 0.0, end: 1.0),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 1200),
+      builder: (context, t, _) => SecondaryButton(
+        label: t < 1 ? 'Saved to Photos ✓' : 'Save to Photos',
+        icon: t < 1 ? null : Symbols.download,
+        onPressed: _sharing || _saving ? null : _saveToPhotos,
+      ),
+    ),
+  ];
+
+  /// The slides one by one, or the whole carousel as one video.
+  Widget _modes() => Align(
+    alignment: Alignment.centerLeft,
+    // Shrinks a hair rather than running into the close button.
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        children: [
+          PanelTab(
+            key: const ValueKey('export-tab-slides'),
+            label: 'Slides',
+            selected: !_scrollMode,
+            onTap: _busy ? null : () => _setMode(scroll: false),
+          ),
+          const SizedBox(width: 20),
+          PanelTab(
+            key: const ValueKey('export-tab-scroll'),
+            label: 'Scroll video',
+            selected: _scrollMode,
+            onTap: _busy ? null : _openScroll,
+          ),
+          const SizedBox(width: 6),
+          // On the line of the label, which has its underline below.
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: ValueListenableBuilder(
+              valueListenable: _entitlements.isPro,
+              builder: (_, isPro, _) => ProMark(visible: !isPro),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _scrollView() {
+    final making = _making;
+    final path = _scrollPath;
+    return _page(
+      const ValueKey('scroll'),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _scrollControls(),
+          const SizedBox(height: 20),
+          SizedBox(height: 320, child: Center(child: _scrollPreview(path))),
+          const SizedBox(height: 24),
+          const Spacer(),
+          if (making != null) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Making your video', style: AppType.sans(15)),
+                ),
+                Text(
+                  '${(making * 100).round()}%',
+                  style: AppType.sans(14, color: context.colors.inkSoft),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _Progress(value: making),
+            const SizedBox(height: 24),
+            SecondaryButton(label: 'Cancel', onPressed: _cancelScroll),
+          ] else if (path != null)
+            ..._shareButtons()
+          else
+            PrimaryButton(
+              label: 'Make video',
+              icon: Symbols.movie,
+              onPressed: _busy ? null : _makeScroll,
+            ),
+          const SizedBox(height: 18),
+          _footnote('One MP4, the whole carousel in it.'),
+        ],
+      ),
+    );
+  }
+
+  Widget _scrollControls() {
+    final options = _scrollOptions;
+    final length = scrollLength(_maker.timeline(options));
+    Widget tabs<T extends Enum>(
+      Map<T, String> labels,
+      T selected,
+      ScrollOptions Function(T) pick, {
+      Set<T> disabled = const {},
+      Widget? after,
+    }) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        children: [
+          for (final (i, MapEntry(key: value, value: label))
+              in labels.entries.indexed) ...[
+            if (i > 0) const SizedBox(width: 18),
+            PanelTab(
+              key: ValueKey('scroll-${value.name}'),
+              label: label,
+              selected: value == selected,
+              onTap: _busy || disabled.contains(value)
+                  ? null
+                  : () => _setOptions(pick(value)),
+            ),
+          ],
+          ?after,
+        ],
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: tabs(
+                const {
+                  ScrollStyle.swipe: 'Swipe',
+                  ScrollStyle.smooth: 'Smooth',
+                },
+                options.style,
+                (style) => _options.copyWith(style: style),
+                disabled: {if (_videos.isNotEmpty) ScrollStyle.smooth},
+              ),
+            ),
+            const SizedBox(width: 16),
+            Semantics(
+              label: 'Length',
+              child: Text(
+                formatClock(length.inMilliseconds),
+                key: const ValueKey('scroll-length'),
+                style: AppType.numeral(22),
+              ),
+            ),
+          ],
+        ),
+        if (_videos.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              'Smooth works with photos only.',
+              style: AppType.sans(13, color: context.colors.inkSoft),
+            ),
+          ),
+        const Hairline(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: tabs(
+                const {
+                  ScrollSpeed.slow: 'Slow',
+                  ScrollSpeed.normal: 'Normal',
+                  ScrollSpeed.fast: 'Fast',
+                },
+                options.speed,
+                (speed) => _options.copyWith(speed: speed),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Flexible(
+              child: tabs(
+                const {ScrollSize.slide: 'Slide', ScrollSize.tall: '9:16'},
+                options.size,
+                (size) => _options.copyWith(size: size),
+                after: _banded
+                    ? Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: ColorTrigger(
+                          key: const ValueKey('scroll-band'),
+                          color: _bandColor,
+                          selected: false,
+                          onTap: _busy ? () {} : _pickBand,
+                        ),
+                      )
+                    : null,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Whether the video has bands above and below the slides.
+  bool get _banded =>
+      _options.size == ScrollSize.tall && ScrollFrame.takesBands(_slideAspect);
+
+  Color get _bandColor =>
+      _options.bandColor ?? defaultBandColor(widget.document);
+
+  void _pickBand() => showColorPickerSheet(
+    context: context,
+    initialColor: _bandColor,
+    onChanged: (color) {
+      if (mounted) _setOptions(_options.copyWith(bandColor: color));
+    },
+  );
+
+  /// The first slide in the video's frame; the video itself once it is there.
+  Widget _scrollPreview(String? path) => AspectRatio(
+    aspectRatio: _banded ? 9 / 16 : _slideAspect,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        ColoredBox(
+          key: const ValueKey('scroll-preview'),
+          color: _banded ? _bandColor : context.colors.paperDeep,
+          child: Center(
+            child: AspectRatio(
+              aspectRatio: _slideAspect,
+              child: Image.memory(
+                _done[0]!.still,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+              ),
+            ),
+          ),
+        ),
+        if (path != null) ClipPlayer(key: ValueKey(path), path: path),
+      ],
+    ),
+  );
+
+  /// Fills the screen, the buttons at the bottom; scrolls where it is too short
+  /// for them (a small phone, or large text).
+  Widget _page(Key key, Widget column) {
     return LayoutBuilder(
-      key: const ValueKey('ready'),
+      key: key,
       builder: (context, constraints) => ClipRect(
         clipper: const _BleedClipper(),
         child: SingleChildScrollView(

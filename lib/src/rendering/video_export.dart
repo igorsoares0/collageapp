@@ -93,7 +93,7 @@ Uint8List matteOverlay(Uint8List white, Uint8List black) {
 }
 
 /// One slide that exports as a video, captured while the canvas was on screen.
-/// The heavy half (overlay math, PNG) waits for [toJob], so the editor doesn't.
+/// The heavy half (overlay math, PNG) waits for [overlay], so the editor doesn't.
 class VideoSlide {
   final int slide;
   final VideoClip clip;
@@ -118,7 +118,9 @@ class VideoSlide {
   }) : _white = white,
        _black = black;
 
-  Future<SlideExportJob> toJob(String id) async {
+  /// The slide's static part, see-through where the video shows. The caller
+  /// disposes it.
+  Future<ui.Image> overlay() async {
     // Locals: the isolate must not drag `this` along.
     final white = _white, black = _black;
     final overlay = await Isolate.run(() => matteOverlay(white, black));
@@ -130,7 +132,11 @@ class VideoSlide {
       ui.PixelFormat.rgba8888,
       decoded.complete,
     );
-    final image = await decoded.future;
+    return decoded.future;
+  }
+
+  Future<SlideExportJob> toJob(String id) async {
+    final image = await overlay();
     try {
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       return SlideExportJob(

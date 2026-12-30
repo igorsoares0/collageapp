@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../model/color_adjust.dart';
 import '../model/migrate_v4.dart';
+import '../model/scroll_timeline.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
 import '../model/text_look.dart';
@@ -66,6 +67,10 @@ class ContinuousProject {
   /// the file was already v4. Nothing is written back either way.
   final bool migrated;
 
+  /// What the scroll video was last set to; null until the user sets it. A
+  /// build that doesn't know it just ignores it.
+  final ScrollOptions? scrollVideo;
+
   const ContinuousProject({
     required this.id,
     required this.name,
@@ -73,6 +78,7 @@ class ContinuousProject {
     required this.document,
     required this.content,
     required this.migrated,
+    this.scrollVideo,
   });
 }
 
@@ -149,6 +155,8 @@ class ProjectStore {
       'updatedAt': project.updatedAt.toUtc().toIso8601String(),
       'document': project.document.toJson(),
       'content': _encodeContent(project.content),
+      if (project.scrollVideo case final options?)
+        'scrollVideo': options.toJson(),
     });
   });
 
@@ -247,6 +255,7 @@ class ProjectStore {
           document: Document.fromJson(documentJson),
           content: content,
           migrated: false,
+          scrollVideo: ScrollOptions.fromJson(json['scrollVideo']),
         );
       }
 

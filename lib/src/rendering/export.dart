@@ -137,6 +137,34 @@ Stream<Uint8List> encodeSlices(
   }
 }
 
+/// The strip between slides [i] and [i] + 1, as a PNG: no slide has it, only the
+/// video that scrolls across. Null when the slides touch.
+Future<Uint8List?> encodeGutter(
+  DocumentRaster raster,
+  Document document,
+  int i,
+) async {
+  final ratio = raster.ratio;
+  final width = (document.gutter * ratio).round();
+  if (width < 1) return null;
+  final slide = document.slideRect(i);
+  final strip = await capturePngRegion(
+    raster.image,
+    Rect.fromLTWH(
+      slide.right * ratio,
+      0,
+      width.toDouble(),
+      slide.height * ratio,
+    ),
+  );
+  try {
+    final bytes = await strip.toByteData(format: ui.ImageByteFormat.png);
+    return bytes!.buffer.asUint8List();
+  } finally {
+    strip.dispose();
+  }
+}
+
 /// Slide [i] cut out of [raster]; the caller disposes it. Crop rects live in
 /// the CAPTURED image's pixel space, so they scale by the same ratio the
 /// capture used.

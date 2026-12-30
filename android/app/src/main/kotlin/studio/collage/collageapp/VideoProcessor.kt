@@ -3,9 +3,11 @@ package studio.collage.collageapp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.opengl.EGL14
 import android.opengl.GLES20
 import android.os.Build
 import android.os.Handler
@@ -19,13 +21,16 @@ import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.DefaultVideoFrameProcessor
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -46,9 +51,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Reads videos (facts, single frames) and encodes slides that hold one, with
- * Media3 Transformer. The Dart side is lib/src/api/video_service.dart; a null
- * reply means it didn't work, never an exception.
+ * Reads videos (facts, single frames) and encodes, with Media3 Transformer, the
+ * slides that hold one and the whole carousel as a video that scrolls. The Dart
+ * side is lib/src/api/video_service.dart; a null reply means it didn't work,
+ * never an exception.
  *
  * Frame grabs run on ONE worker thread. Transformer lives on the main thread,
  * as it requires a looper, and does its own work elsewhere.
@@ -65,7 +71,7 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
 
     /** One running export. Touched only on the main thread. */
     private class Job(val output: File, val result: MethodChannel.Result) {
-        /** Null while the overlay is still being decoded. */
+        /** Null while the export is still being prepared. */
         var transformer: Transformer? = null
         var cancelled = false
     }
@@ -94,6 +100,7 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
                 )
             }
             "exportSlide" -> exportSlide(call, result)
+            "exportScroll" -> exportScroll(call, result)
             "progress" -> result.success(progress(call.argument("id")!!))
             "cancel" -> {
                 cancel(call.argument("id")!!)
@@ -204,21 +211,82 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
 
     // --- Encoding -----------------------------------------------------------
 
-    private fun exportSlide(call: MethodCall, result: MethodChannel.Result) {
+    private fun exportSlide(call: MethodCall, result: MethodChannel.Result) = export(
+        call,
+        result,
+        prepare = { decodeOverlay(call.argument("overlay")!!) },
+    ) { id, job, overlay ->
+        val slide = call.arguments<Map<String, Any?>>()!!
+        encode(
+            id,
+            job,
+            listOf(slideItem(slide, BitmapOverlay.createStaticBitmapOverlay(overlay))),
+            audio = !(slide["removeAudio"] as Boolean),
+        )
+    }
+
+    /**
+     * The carousel as one video: the segments Dart worked out, one after the
+     * other. An `image` is a picture wider than the frame, panned across it; a
+     * `video` is a slide just as [exportSlide] makes it.
+     */
+    private fun exportScroll(call: MethodCall, result: MethodChannel.Result) = export(
+        call,
+        result,
+        prepare = ::maxTextureSize,
+    ) { id, job, maxTexture ->
+        val width = call.argument<Number>("width")!!.toInt()
+        val height = call.argument<Number>("height")!!.toInt()
+        val segments = call.argument<List<Map<String, Any?>>>("segments")!!
+        encode(
+            id,
+            job,
+            segments.map { segment ->
+                when (val kind = segment["kind"]) {
+                    "image" -> panItem(segment, width, height)
+                    "video" -> slideItem(segment, LazyOverlay(segment["overlay"] as ByteArray))
+                    else -> throw IllegalArgumentException("unknown segment: $kind")
+                }
+            },
+            // With audio in the sequence, Media3 fills whatever has none (the
+            // pictures, a muted video) with silence.
+            audio = segments.any { it["kind"] == "video" && it["removeAudio"] == false },
+        ) {
+            setAssetLoaderFactory(DefaultAssetLoaderFactory(appContext, imageLoader(maxTexture)))
+            // Media3 would convert the pictures from sRGB to the video's gamma,
+            // but not the overlays: the same slide would change colour as its
+            // video starts and ends. Here both go in as they are, like the
+            // video itself, which this makes no difference to.
+            setVideoFrameProcessorFactory(
+                DefaultVideoFrameProcessor.Factory.Builder()
+                    .setSdrWorkingColorSpace(
+                        DefaultVideoFrameProcessor.WORKING_COLOR_SPACE_ORIGINAL
+                    )
+                    .build()
+            )
+        }
+    }
+
+    /** Runs [prepare] on the worker, then [start] on the main thread. */
+    private fun <T : Any> export(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        prepare: () -> T?,
+        start: (id: String, job: Job, prepared: T) -> Unit,
+    ) {
         val id = call.argument<String>("id")!!
         val job = Job(File(outputDir, "$id.mp4"), result)
         jobs[id] = job
         worker.execute {
-            val overlay = guarded {
+            val prepared = guarded {
                 outputDir.mkdirs()
-                decodeOverlay(call.argument("overlay")!!)
+                prepare()
             }
             main.post {
                 when {
                     job.cancelled -> finish(id, ok = false)
-                    overlay == null -> finish(id, ok = false)
-                    else -> guarded { start(id, job, call, overlay) }
-                        ?: finish(id, ok = false)
+                    prepared == null -> finish(id, ok = false)
+                    else -> guarded { start(id, job, prepared) } ?: finish(id, ok = false)
                 }
             }
         }
@@ -239,53 +307,150 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
         },
     )
 
-    private fun start(id: String, job: Job, call: MethodCall, overlay: Bitmap) {
-        fun float(name: String) = call.argument<Number>(name)!!.toFloat()
-        fun millis(name: String) = call.argument<Number>(name)!!.toLong()
-        val removeAudio = call.argument<Boolean>("removeAudio")!!
+    /** Decoded only when its turn comes: a carousel can have many. */
+    private inner class LazyOverlay(private val png: ByteArray) : BitmapOverlay() {
+        private var bitmap: Bitmap? = null
 
-        val item = EditedMediaItem.Builder(
+        override fun getBitmap(presentationTimeUs: Long): Bitmap =
+            bitmap ?: (decodeOverlay(png) ?: throw VideoFrameProcessingException("bad overlay"))
+                .also { bitmap = it }
+
+        override fun release() {
+            super.release()
+            bitmap = null
+        }
+    }
+
+    /** A slide's video, placed, under everything static in it ([overlay]). */
+    private fun slideItem(slide: Map<String, Any?>, overlay: BitmapOverlay): EditedMediaItem {
+        fun number(name: String) = slide[name] as Number
+        return EditedMediaItem.Builder(
             MediaItem.Builder()
-                .setUri(Uri.fromFile(File(call.argument<String>("path")!!)))
+                .setUri(Uri.fromFile(File(slide["path"] as String)))
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(millis("trimStartMs"))
-                        .setEndPositionMs(millis("trimEndMs"))
+                        .setStartPositionMs(number("trimStartMs").toLong())
+                        .setEndPositionMs(number("trimEndMs").toLong())
                         .build()
                 )
                 .build()
         )
-            .setRemoveAudio(removeAudio)
+            .setRemoveAudio(slide["removeAudio"] as Boolean)
             .setEffects(
                 Effects(
                     emptyList(),
                     listOfNotNull<Effect>(
-                        call.argument<DoubleArray>("colorMatrix")?.let(::ColorMatrixEffect),
+                        (slide["colorMatrix"] as DoubleArray?)?.let(::ColorMatrixEffect),
                         SlotPlacement(
-                            boxWidth = float("boxWidth"),
-                            boxHeight = float("boxHeight"),
-                            boxToSlide = call.argument<DoubleArray>("matrix")!!
+                            boxWidth = number("boxWidth").toFloat(),
+                            boxHeight = number("boxHeight").toFloat(),
+                            boxToSlide = (slide["matrix"] as DoubleArray)
                                 .map { it.toFloat() }.toFloatArray(),
-                            slideWidth = call.argument<Number>("width")!!.toInt(),
-                            slideHeight = call.argument<Number>("height")!!.toInt(),
+                            slideWidth = number("width").toInt(),
+                            slideHeight = number("height").toInt(),
                         ),
                         // After the placement, so it juggles slide-sized frames
                         // rather than the camera's.
                         FrameDropEffect.createDefaultFrameDropEffect(FRAME_RATE),
-                        OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(overlay))),
+                        OverlayEffect(listOf(overlay)),
                     ),
                 )
             )
             .build()
+    }
 
-        val items = listOf(item)
+    /** A picture the camera goes across, or rests on. */
+    private fun panItem(segment: Map<String, Any?>, width: Int, height: Int): EditedMediaItem {
+        fun number(name: String) = segment[name] as Number
+        val durationMs = number("durationMs").toLong()
+        return EditedMediaItem.Builder(
+            MediaItem.Builder()
+                .setUri(Uri.fromFile(File(segment["png"] as String)))
+                .setImageDurationMs(durationMs)
+                .build()
+        )
+            .setFrameRate(FRAME_RATE.toInt())
+            .setEffects(
+                Effects(
+                    emptyList(),
+                    listOf<Effect>(
+                        CameraPan(
+                            imageWidth = number("imageWidth").toFloat(),
+                            fromX = number("fromX").toFloat(),
+                            toX = number("toX").toFloat(),
+                            durationUs = durationMs * 1000,
+                            eased = when (val curve = segment["curve"]) {
+                                "linear" -> false
+                                "easeInOutCubic" -> true
+                                else -> throw IllegalArgumentException("unknown curve: $curve")
+                            },
+                            width = width,
+                            height = height,
+                        )
+                    ),
+                )
+            )
+            .build()
+    }
+
+    /**
+     * Media3's own loader, except that a picture this GPU can't hold comes in
+     * smaller ([CameraPan] doesn't mind) instead of failing.
+     */
+    private fun imageLoader(maxTexture: Int) = DataSourceBitmapLoader.Builder(appContext)
+        .setMaximumOutputDimension(min(maxTexture, GlUtil.MAX_BITMAP_DECODING_SIZE))
+        .setBitmapFactoryOptions(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                BitmapFactory.Options().apply {
+                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                }
+            } else {
+                null
+            }
+        )
+        .build()
+
+    /** Only a GL context can tell, so this makes one for the question. */
+    private fun maxTextureSize(): Int {
+        val display = GlUtil.getDefaultEglDisplay()
+        val context = GlUtil.createEglContext(display)
+        try {
+            val surface = GlUtil.createFocusedPlaceholderEglSurface(context, display)
+            try {
+                val size = IntArray(1)
+                GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, size, 0)
+                GlUtil.checkGlError()
+                return size[0]
+            } finally {
+                // Lets go of the surface before it is destroyed.
+                EGL14.eglMakeCurrent(
+                    display,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT,
+                )
+                GlUtil.destroyEglSurface(display, surface)
+            }
+        } finally {
+            GlUtil.destroyEglContext(display, context)
+        }
+    }
+
+    /** Encodes [items], one after the other, into [job]'s file. */
+    private fun encode(
+        id: String,
+        job: Job,
+        items: List<EditedMediaItem>,
+        audio: Boolean,
+        configure: Transformer.Builder.() -> Unit = {},
+    ) {
         val composition = Composition.Builder(
             // The sequence declares its tracks: one with audio in it would get
             // a silent track even from an item whose audio was removed.
-            if (removeAudio) {
-                EditedMediaItemSequence.withVideoFrom(items)
-            } else {
+            if (audio) {
                 EditedMediaItemSequence.withAudioAndVideoFrom(items)
+            } else {
+                EditedMediaItemSequence.withVideoFrom(items)
             }
         )
             // Recent phones film in HDR; untouched, it would look washed out
@@ -308,6 +473,7 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
             .setPortraitEncodingEnabled(true)
             // A cut between two frames would otherwise open on sound alone.
             .setEnsureFileStartsOnVideoFrameEnabled(true)
+            .apply(configure)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) =
                     finish(id, ok = true)
@@ -317,7 +483,7 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
                     exportResult: ExportResult,
                     exportException: ExportException,
                 ) {
-                    android.util.Log.w(TAG, "slide export failed", exportException)
+                    android.util.Log.w(TAG, "export failed", exportException)
                     finish(id, ok = false)
                 }
             })
@@ -336,7 +502,7 @@ class VideoProcessor(context: Context) : MethodChannel.MethodCallHandler {
     private fun cancel(id: String) {
         val job = jobs[id] ?: return
         job.cancelled = true
-        // Still decoding the overlay: exportSlide sees the flag and stops.
+        // Still being prepared: [export] sees the flag and stops.
         val transformer = job.transformer ?: return
         transformer.cancel()
         finish(id, ok = false)
@@ -401,6 +567,49 @@ private class SlotPlacement(
     }
 
     override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+}
+
+/**
+ * The camera over a picture as tall as the frame and [imageWidth] wide: its left
+ * edge goes from [fromX] to [toX], in the picture's pixels, over [durationUs].
+ * The picture may have been decoded smaller than that; nothing here changes.
+ */
+@OptIn(UnstableApi::class)
+private class CameraPan(
+    private val imageWidth: Float,
+    private val fromX: Float,
+    private val toX: Float,
+    private val durationUs: Long,
+    private val eased: Boolean,
+    private val width: Int,
+    private val height: Int,
+) : MatrixTransformation {
+    private val matrix = Matrix()
+
+    /**
+     * The time of this item's first frame. Media3 counts from the start of the
+     * whole sequence, and the videos before this can be a hair longer or shorter
+     * than asked for, so it is noted rather than computed.
+     */
+    private var startUs: Long? = null
+
+    override fun configure(inputWidth: Int, inputHeight: Int) = Size(width, height)
+
+    override fun getMatrix(presentationTimeUs: Long): Matrix {
+        val start = startUs ?: presentationTimeUs.also { startUs = it }
+        val time = ((presentationTimeUs - start) / durationUs.toFloat()).coerceIn(0f, 1f)
+        val x = fromX + (toX - fromX) * if (eased) easeInOutCubic(time) else time
+        // Between normalised coordinates, as in [SlotPlacement]. Heights match.
+        matrix.setScale(imageWidth / width, 1f)
+        matrix.postTranslate((imageWidth - 2 * x) / width - 1, 0f)
+        return matrix
+    }
+
+    private fun easeInOutCubic(t: Float): Float {
+        if (t < .5f) return 4 * t * t * t
+        val left = 2 - 2 * t
+        return 1 - left * left * left / 2
+    }
 }
 
 /**

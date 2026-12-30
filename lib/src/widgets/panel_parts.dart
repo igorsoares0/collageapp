@@ -54,7 +54,9 @@ class PanelHeader extends StatelessWidget {
 class PanelTab extends StatelessWidget {
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+
+  /// Null greys it out.
+  final VoidCallback? onTap;
 
   const PanelTab({
     super.key,
@@ -67,6 +69,7 @@ class PanelTab extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     button: true,
     selected: selected,
+    enabled: onTap != null,
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -88,7 +91,11 @@ class PanelTab extends StatelessWidget {
               style: AppType.sans(
                 14,
                 weight: FontWeight.w500,
-                color: selected ? context.colors.ink : context.colors.inkSoft,
+                color: selected
+                    ? context.colors.ink
+                    : onTap == null
+                    ? context.colors.inkSoft.withValues(alpha: .45)
+                    : context.colors.inkSoft,
               ),
             ),
           ),

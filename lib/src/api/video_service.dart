@@ -4,6 +4,7 @@ import 'dart:ui' show Size;
 
 import 'package:flutter/services.dart' show MethodChannel;
 
+import '../model/scroll_timeline.dart' show ScrollCurve;
 import '../model/video_clip.dart';
 
 /// What the app needs to know about a video file before using it.
@@ -61,6 +62,61 @@ class SlideExportJob {
   });
 }
 
+/// One stretch of a [ScrollExportJob].
+sealed class ScrollClip {
+  const ScrollClip();
+}
+
+/// The camera over a picture as tall as the video and wider than it.
+class PanClip extends ScrollClip {
+  final Duration duration;
+
+  /// The PNG's path. The caller deletes it once the export is over.
+  final String path;
+  final int imageWidth;
+
+  /// Where the video's left edge is in the picture, in its pixels, at the start
+  /// and at the end. The same for a camera at rest.
+  final double fromX;
+  final double toX;
+  final ScrollCurve curve;
+
+  const PanClip({
+    required this.duration,
+    required this.path,
+    required this.imageWidth,
+    required this.fromX,
+    required this.toX,
+    this.curve = ScrollCurve.linear,
+  });
+}
+
+/// A slide's video playing its stretch, the camera at rest. As large as the
+/// whole video; its own id goes unused.
+class SlideClip extends ScrollClip {
+  final SlideExportJob slide;
+
+  const SlideClip(this.slide);
+}
+
+/// The carousel to encode as one MP4: [clips], one after the other.
+class ScrollExportJob {
+  /// Identifies the job for [VideoService.cancelExport].
+  final String id;
+
+  /// Output size, in pixels.
+  final int width;
+  final int height;
+  final List<ScrollClip> clips;
+
+  const ScrollExportJob({
+    required this.id,
+    required this.width,
+    required this.height,
+    required this.clips,
+  });
+}
+
 /// The app's only seam to the platform's video code (see VideoProcessor.kt).
 /// Tests substitute a fake, so no platform channel is involved there. Nothing
 /// here throws: a null result means it didn't work.
@@ -114,11 +170,56 @@ class VideoService {
   Future<String?> exportSlide(
     SlideExportJob job, {
     void Function(double progress)? onProgress,
-  }) async {
+  }) => _export('exportSlide', job.id, _slide(job), onProgress);
+
+  /// The same for a whole carousel.
+  Future<String?> exportScroll(
+    ScrollExportJob job, {
+    void Function(double progress)? onProgress,
+  }) => _export('exportScroll', job.id, {
+    'width': job.width,
+    'height': job.height,
+    'segments': [
+      for (final clip in job.clips)
+        switch (clip) {
+          PanClip() => {
+            'kind': 'image',
+            'durationMs': clip.duration.inMilliseconds,
+            'png': clip.path,
+            'imageWidth': clip.imageWidth,
+            'fromX': clip.fromX,
+            'toX': clip.toX,
+            'curve': clip.curve.name,
+          },
+          SlideClip(:final slide) => {'kind': 'video', ..._slide(slide)},
+        },
+    ],
+  }, onProgress);
+
+  Map<String, Object?> _slide(SlideExportJob job) => {
+    'path': job.clip.path,
+    'trimStartMs': job.clip.trimStartMs,
+    'trimEndMs': job.clip.trimEndMs,
+    'removeAudio': job.clip.muted || !job.clip.hasAudio,
+    'overlay': job.overlayPng,
+    'width': job.width,
+    'height': job.height,
+    'boxWidth': job.box.width,
+    'boxHeight': job.box.height,
+    'matrix': job.matrix,
+    'colorMatrix': job.colorMatrix,
+  };
+
+  Future<String?> _export(
+    String method,
+    String id,
+    Map<String, Object?> arguments,
+    void Function(double progress)? onProgress,
+  ) async {
     final ticker = Timer.periodic(_progressInterval, (_) async {
       try {
         final percent = await _channel.invokeMethod<int>('progress', {
-          'id': job.id,
+          'id': id,
         });
         if (percent != null) onProgress?.call(percent / 100);
       } catch (_) {
@@ -126,19 +227,9 @@ class VideoService {
       }
     });
     try {
-      return await _channel.invokeMethod<String>('exportSlide', {
-        'id': job.id,
-        'path': job.clip.path,
-        'trimStartMs': job.clip.trimStartMs,
-        'trimEndMs': job.clip.trimEndMs,
-        'removeAudio': job.clip.muted || !job.clip.hasAudio,
-        'overlay': job.overlayPng,
-        'width': job.width,
-        'height': job.height,
-        'boxWidth': job.box.width,
-        'boxHeight': job.box.height,
-        'matrix': job.matrix,
-        'colorMatrix': job.colorMatrix,
+      return await _channel.invokeMethod<String>(method, {
+        'id': id,
+        ...arguments,
       });
     } catch (_) {
       return null;
@@ -148,7 +239,7 @@ class VideoService {
   }
 
   /// Stops a running export and removes its partial file. The pending
-  /// [exportSlide] then returns null.
+  /// [exportSlide] or [exportScroll] then returns null.
   void cancelExport(String id) =>
       _channel.invokeMethod<void>('cancel', {'id': id}).ignore();
 }

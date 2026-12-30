@@ -25,7 +25,7 @@ concorrentes do nicho também não têm.
 | 4 | Texto completo (espaçamento, entrelinha, contorno, sombra, fundo do texto) — app **e** editor web | [`feature-text.md`](feature-text.md) | concluída |
 | 5 | Fundo de slide em gradiente (por slide e contínuo) — app **e** editor web | [`feature-gradient-and-share.md`](feature-gradient-and-share.md), Parte A | concluída |
 | 6 | Compartilhar direto no Instagram e no TikTok | [`feature-gradient-and-share.md`](feature-gradient-and-share.md), Parte B | concluída |
-| 7 | Vídeo, fase 2: export do carrossel como vídeo panorâmico rolando | — | a escrever |
+| 7 | Vídeo, fase 2: export do carrossel como vídeo panorâmico rolando | [`feature-video-f2.md`](feature-video-f2.md) | spec pronta |
 
 Duas melhorias pequenas podem entrar entre quaisquer itens:
 
