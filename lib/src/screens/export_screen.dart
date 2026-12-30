@@ -36,7 +36,10 @@ import 'paywall_screen.dart';
 /// carousel order. The PNGs are all cut first, so the big raster can go before
 /// the videos, one at a time, take their while.
 ///
-/// Once ready, Pro users can also turn the whole carousel into ONE video that
+/// Once ready, a tap on a slide leaves it out of what is shared and saved, or
+/// puts it back.
+///
+/// Pro users can also turn the whole carousel into ONE video that
 /// scrolls from slide to slide ([ScrollVideoMaker]), made only when asked for
 /// and sent out by the same buttons.
 ///
@@ -139,9 +142,13 @@ class _ExportScreenState extends State<ExportScreen> {
   /// The apps on this phone the slides can go straight to.
   Set<ShareTarget> _targets = const {};
 
-  /// The slides as files, once something was sent straight to an app, and the
-  /// folder their PNGs are in.
-  List<ShareItem>? _files;
+  /// The slides left out of what is shared and saved. The scroll video always
+  /// has them all.
+  final Set<int> _leftOut = {};
+
+  /// The slides as files, by index, as they are sent straight to an app, and
+  /// the folder their PNGs are in.
+  final Map<int, ShareItem> _files = {};
   Directory? _folder;
 
   /// Bumped after each successful save; keys the button's one-shot ✓.
@@ -163,6 +170,16 @@ class _ExportScreenState extends State<ExportScreen> {
   String? get _scrollPath =>
       _made?.options == _scrollOptions ? _made?.path : null;
 
+  /// The slides to save and share, in carousel order.
+  List<int> get _chosen => [
+    for (var i = 0; i < _count; i++)
+      if (!_leftOut.contains(i)) i,
+  ];
+
+  /// Whether the buttons have something to send, and nothing else is going on.
+  bool get _canSend =>
+      !_sharing && !_saving && (_scrollMode || _leftOut.length < _count);
+
   /// What the buttons save and share.
   List<({String name, _Item item})> get _outputs => [
     if (_scrollMode)
@@ -171,7 +188,7 @@ class _ExportScreenState extends State<ExportScreen> {
         item: _Item(_done[0]!.still, _scrollPath!),
       )
     else
-      for (var i = 0; i < _count; i++) (name: _name(i), item: _done[i]!),
+      for (final i in _chosen) (name: _name(i), item: _done[i]!),
   ];
 
   @override
@@ -296,6 +313,21 @@ class _ExportScreenState extends State<ExportScreen> {
       _savedCount = 0;
     });
   }
+
+  void _toggle(int slide) => setState(() {
+    if (!_leftOut.remove(slide)) _leftOut.add(slide);
+    _savedCount = 0;
+  });
+
+  /// Leaves every slide out, to pick a few of many; or puts them all back.
+  void _toggleAll() => setState(() {
+    if (_leftOut.isEmpty) {
+      _leftOut.addAll([for (var i = 0; i < _count; i++) i]);
+    } else {
+      _leftOut.clear();
+    }
+    _savedCount = 0;
+  });
 
   void _setOptions(ScrollOptions options) {
     if (options == _options) return;
@@ -428,7 +460,8 @@ class _ExportScreenState extends State<ExportScreen> {
     }
   }
 
-  /// Opens [target] with every slide, in carousel order, or the scroll video.
+  /// Opens [target] with the chosen slides, in carousel order, or the scroll
+  /// video.
   Future<void> _shareTo(ShareTarget target) async {
     final outputs = _outputs;
     final refusal = target.refusal([for (final o in outputs) o.item.mime]);
@@ -441,7 +474,7 @@ class _ExportScreenState extends State<ExportScreen> {
     try {
       final files = _scrollMode
           ? [(path: outputs.single.item.videoPath!, mime: 'video/mp4')]
-          : _files ??= await _writeFiles();
+          : await _writeFiles();
       // Left while the files were being written: don't open anything now.
       if (!mounted) return;
       outcome = await _direct.shareTo(target, files);
@@ -464,25 +497,27 @@ class _ExportScreenState extends State<ExportScreen> {
     }
   }
 
-  /// Every slide as a file another app can read: the videos already are, the
-  /// pictures are written out, each under its own name.
+  /// The chosen slides as files another app can read: the videos already are,
+  /// the pictures are written out, each under its own name. Once: the app that
+  /// got them last may still be reading.
   Future<List<ShareItem>> _writeFiles() async {
     final folder = _folder ??= await _direct.createFolder();
-    final files = <ShareItem>[];
-    for (var i = 0; i < _count; i++) {
+    final chosen = _chosen;
+    for (final i in chosen) {
+      if (_files.containsKey(i)) continue;
       final item = _done[i]!;
       var path = item.videoPath;
       if (path == null) {
         path = '${folder.path}/${_name(i)}.${item.extension}';
         await File(path).writeAsBytes(item.still);
       }
-      files.add((path: path, mime: item.mime));
+      _files[i] = (path: path, mime: item.mime);
     }
-    return files;
+    return [for (final i in chosen) _files[i]!];
   }
 
-  /// Writes each slide, or the scroll video, straight into the device photo gallery, in carousel
-  /// order. On Android 10+ this needs no runtime permission; older Androids
+  /// Writes each chosen slide, or the scroll video, straight into the device
+  /// photo gallery, in carousel order. On Android 10+ this needs no runtime permission; older Androids
   /// and iOS get a one-time prompt via [Gal.requestAccess].
   Future<void> _saveToPhotos() async {
     final outputs = _outputs;
@@ -727,7 +762,15 @@ class _ExportScreenState extends State<ExportScreen> {
               separatorBuilder: (_, _) => const SizedBox(width: 12),
               itemBuilder: (context, i) => SizedBox(
                 width: 230 * _slideAspect,
-                child: _preview(_done[i]!),
+                child: _count == 1
+                    ? _preview(_done[i]!)
+                    : _Choice(
+                        key: ValueKey('export-slide-$i'),
+                        slide: i,
+                        chosen: !_leftOut.contains(i),
+                        onTap: _busy ? null : () => _toggle(i),
+                        child: _preview(_done[i]!),
+                      ),
               ),
             ),
           ),
@@ -739,10 +782,22 @@ class _ExportScreenState extends State<ExportScreen> {
               child: Text(
                 _count == 1
                     ? 'Full size, ready to post'
-                    : 'Swipe to check each slide',
+                    : _leftOut.isEmpty
+                    ? 'Tap a slide to leave it out'
+                    : _leftOut.length == _count
+                    ? 'Tap the slides you want'
+                    : '${_count - _leftOut.length} of $_count slides chosen',
                 style: AppType.sans(14, color: context.colors.inkSoft),
               ),
             ),
+            if (_count > 1) ...[
+              TextLink(
+                _leftOut.isEmpty ? 'None' : 'All',
+                key: const ValueKey('export-choose-all'),
+                onTap: _busy ? null : _toggleAll,
+              ),
+              const SizedBox(width: 20),
+            ],
             ValueListenableBuilder<int>(
               valueListenable: _current,
               builder: (context, i, _) => Text.rich(
@@ -797,7 +852,7 @@ class _ExportScreenState extends State<ExportScreen> {
                   ShareTarget.tiktok => Symbols.music_note,
                 },
                 dense: true,
-                onPressed: _sharing || _saving ? null : () => _shareTo(target),
+                onPressed: _canSend ? () => _shareTo(target) : null,
               ),
             ),
           ],
@@ -808,7 +863,7 @@ class _ExportScreenState extends State<ExportScreen> {
     PrimaryButton(
       label: 'Share',
       icon: Symbols.ios_share,
-      onPressed: _sharing || _saving ? null : _share,
+      onPressed: _canSend ? _share : null,
     ),
     const SizedBox(height: 12),
     // A one-shot "Saved ✓" right after a save, then back to the label.
@@ -822,7 +877,7 @@ class _ExportScreenState extends State<ExportScreen> {
       builder: (context, t, _) => SecondaryButton(
         label: t < 1 ? 'Saved to Photos ✓' : 'Save to Photos',
         icon: t < 1 ? null : Symbols.download,
-        onPressed: _sharing || _saving ? null : _saveToPhotos,
+        onPressed: _canSend ? _saveToPhotos : null,
       ),
     ),
   ];
@@ -1111,6 +1166,74 @@ class _BleedClipper extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(_BleedClipper oldClipper) => false;
+}
+
+/// A finished slide that a tap leaves out, or puts back: ticked, or faint.
+class _Choice extends StatelessWidget {
+  final int slide;
+  final bool chosen;
+
+  /// Null while something is being saved or sent.
+  final VoidCallback? onTap;
+  final Widget child;
+
+  const _Choice({
+    super.key,
+    required this.slide,
+    required this.chosen,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Semantics(
+      label: 'Slide ${slide + 1}',
+      checked: chosen,
+      enabled: onTap != null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(
+              color: colors.paperDeep,
+              child: AnimatedOpacity(
+                opacity: chosen ? 1 : .3,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                child: child,
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Container(
+                width: 24,
+                height: 24,
+                // Edged in the other tone, to stand out on any picture.
+                decoration: BoxDecoration(
+                  color: chosen ? colors.ink : colors.paper,
+                  border: Border.all(color: chosen ? colors.paper : colors.ink),
+                ),
+                child: chosen
+                    ? Icon(
+                        Symbols.check,
+                        size: 18,
+                        weight: 600,
+                        color: colors.paper,
+                      )
+                    : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// A slide developing into its frame: fades 0 → 40% → 100%.

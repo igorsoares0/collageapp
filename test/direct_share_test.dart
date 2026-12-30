@@ -12,6 +12,7 @@ import 'package:collageapp/src/widgets/layer_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'video_support.dart';
@@ -444,6 +445,163 @@ void main() {
       );
       await tester.tap(find.text('TikTok'));
       await until(tester, () => share.sent.isNotEmpty);
+    });
+
+    group('chosen slides', () {
+      Finder slide(int i) => find.byKey(ValueKey('export-slide-$i'));
+      List<String> names(List<ShareItem> items) => [
+        for (final i in items) i.path.split(RegExp(r'[/\\]')).last,
+      ];
+      Future<void> tap(WidgetTester tester, Finder finder) async {
+        await tester.tap(finder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+
+      void mock(
+        WidgetTester tester,
+        String channel,
+        Future<Object?> Function(MethodCall) handler,
+      ) {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(MethodChannel(channel), handler);
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(MethodChannel(channel), null),
+        );
+      }
+
+      testWidgets('a tap leaves one out, another puts it back', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final share = FakeDirectShare(dir);
+        await open(tester, share, slides: 3);
+        expect(find.text('Tap a slide to leave it out'), findsOneWidget);
+        expect(find.byIcon(Symbols.check), findsNWidgets(3));
+
+        await tap(tester, slide(1));
+        expect(find.text('2 of 3 slides chosen'), findsOneWidget);
+        expect(find.byIcon(Symbols.check), findsNWidgets(2));
+        expect(
+          tester.getSemantics(slide(1)),
+          isSemantics(label: 'Slide 2', hasCheckedState: true),
+        );
+        expect(
+          tester.getSemantics(slide(1)),
+          isNot(isSemantics(isChecked: true)),
+        );
+        await tap(tester, find.text('Instagram'));
+        await until(tester, () => share.sent.length == 1);
+        // Each keeps its own number.
+        expect(names(share.sent[0].$2), ['d_1.png', 'd_3.png']);
+
+        // Put back, it goes in its place; the files there are are used again.
+        await until(tester, () => enabled(tester, 'Instagram'));
+        await tap(tester, slide(1));
+        expect(tester.getSemantics(slide(1)), isSemantics(isChecked: true));
+        await tap(tester, find.text('Instagram'));
+        await until(tester, () => share.sent.length == 2);
+        expect(names(share.sent[1].$2), ['d_1.png', 'd_2.png', 'd_3.png']);
+        expect(share.sent[1].$2.first, share.sent[0].$2.first);
+        semantics.dispose();
+      });
+
+      testWidgets('None, then the one that is wanted; All brings them back', (
+        tester,
+      ) async {
+        final share = FakeDirectShare(dir);
+        await open(tester, share, slides: 4);
+        await tap(tester, find.text('None'));
+        expect(find.text('Tap the slides you want'), findsOneWidget);
+        for (final label in ['Instagram', 'TikTok', 'Save to Photos']) {
+          expect(enabled(tester, label), isFalse, reason: label);
+        }
+        expect(
+          tester.widget<PrimaryButton>(find.byType(PrimaryButton)).onPressed,
+          isNull,
+        );
+
+        await tap(tester, slide(2));
+        await tap(tester, find.text('TikTok'));
+        await until(tester, () => share.sent.isNotEmpty);
+        expect(names(share.sent.single.$2), ['d_3.png']);
+
+        await until(tester, () => enabled(tester, 'TikTok'));
+        await tap(tester, find.text('All'));
+        expect(find.text('Tap a slide to leave it out'), findsOneWidget);
+      });
+
+      testWidgets('what an app refuses is judged by them alone', (
+        tester,
+      ) async {
+        final share = FakeDirectShare(dir);
+        await open(tester, share, slides: 3, videos: [1]);
+        await tap(tester, slide(1));
+        await tap(tester, find.text('TikTok'));
+        await until(tester, () => share.sent.isNotEmpty);
+        expect(share.sent.single.$2.map((i) => i.mime), [photo, photo]);
+      });
+
+      testWidgets('Share and Save to Photos take only them', (tester) async {
+        final temp = Directory.systemTemp.createTempSync('chosen_slides');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        Map<Object?, Object?>? shared;
+        final saved = <String>[];
+        mock(tester, 'plugins.flutter.io/path_provider', (_) async {
+          return temp.path;
+        });
+        mock(tester, 'dev.fluttercommunity.plus/share', (call) async {
+          shared = call.arguments as Map;
+          return 'ok';
+        });
+        mock(tester, 'gal', (call) async {
+          if (call.method.startsWith('put')) {
+            saved.add('${(call.arguments as Map)['name']}');
+          }
+          return true;
+        });
+        await open(tester, FakeDirectShare(dir), slides: 3);
+        await tap(tester, slide(0));
+
+        await tap(tester, find.text('Share'));
+        await until(tester, () => shared != null);
+        expect(
+          [
+            for (final path in shared!['paths'] as List)
+              '$path'.split(RegExp(r'[/\\]')).last,
+          ],
+          ['d_2.png', 'd_3.png'],
+        );
+
+        await until(tester, () => enabled(tester, 'Save to Photos'));
+        await tap(tester, find.text('Save to Photos'));
+        await until(tester, () => saved.length == 2);
+        // Last first, so the gallery lists them in order.
+        expect(saved, ['d_3', 'd_2']);
+        // "Saved" is about those: another choice is still to be saved.
+        await tap(tester, slide(0));
+        expect(find.text('Save to Photos'), findsOneWidget);
+      });
+
+      testWidgets('cannot change while they are being sent', (tester) async {
+        final share = FakeDirectShare(dir);
+        final opening = Completer<ShareOutcome>();
+        share.onShare = () => opening.future;
+        await open(tester, share);
+        await tap(tester, find.text('Instagram'));
+        await until(tester, () => share.sent.isNotEmpty);
+        await tap(tester, slide(0));
+        await tap(tester, find.text('None'));
+        expect(find.text('Tap a slide to leave it out'), findsOneWidget);
+        opening.complete(ShareOutcome.ok);
+        await until(tester, () => enabled(tester, 'Instagram'));
+      });
+
+      testWidgets('a single slide has nothing to choose', (tester) async {
+        await open(tester, FakeDirectShare(dir), slides: 1);
+        expect(slide(0), findsNothing);
+        expect(find.text('None'), findsNothing);
+        expect(find.text('Full size, ready to post'), findsOneWidget);
+      });
     });
   });
 }

@@ -326,6 +326,19 @@ void main() {
     await until(tester, () => dir.listSync().isEmpty);
   });
 
+  testWidgets('has every slide, whichever are chosen on the other tab', (
+    tester,
+  ) async {
+    await open(tester);
+    await tap(tester, find.text('None'));
+    await openScroll(tester);
+    await make(tester);
+    expect(service.pictures.single, 2, reason: 'three slides, in pairs');
+    await tap(tester, find.text('TikTok'));
+    await until(tester, () => sharing.sent.isNotEmpty);
+    expect(sharing.sent.single.single.mime, 'video/mp4');
+  });
+
   testWidgets('saves one video to Photos', (tester) async {
     final calls = <String>[];
     const gal = MethodChannel('gal');
