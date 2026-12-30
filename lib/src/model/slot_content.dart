@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import 'color_adjust.dart';
 import 'template.dart';
+import 'text_look.dart';
 import 'video_clip.dart';
 
 /// The user's tweaks to a grid layer (keyed by the grid's layer id). The
@@ -93,6 +94,10 @@ class SlotContent {
   final Map<String, String> alignments;
   final Map<String, int> weights;
 
+  /// The user's text effects, keyed by slot id. An entry replaces ALL the
+  /// layer's own effects, not field by field — see [effectiveLook].
+  final Map<String, TextLook> looks;
+
   /// Per-panel override of each panel's background color, keyed by panel id;
   /// a missing entry means use that panel's own template background.
   final Map<String, Color> panelBackgrounds;
@@ -140,6 +145,7 @@ class SlotContent {
     this.fonts = const {},
     this.alignments = const {},
     this.weights = const {},
+    this.looks = const {},
     this.panelBackgrounds = const {},
     this.layerOrders = const {},
     this.hiddenLayers = const {},
@@ -177,6 +183,10 @@ class SlotContent {
   String? fontFor(String slotId) => fonts[slotId];
   String? alignmentFor(String slotId) => alignments[slotId];
   int? weightFor(String slotId) => weights[slotId];
+
+  /// The user's own effects for [slotId], null = the template's. To paint a
+  /// text, use [effectiveLook].
+  TextLook? lookFor(String slotId) => looks[slotId];
   Color? backgroundFor(String panelId) => panelBackgrounds[panelId];
 
   /// Effective grid values for [gridId], falling back to the layer's own value
@@ -288,17 +298,19 @@ class SlotContent {
         : {...adjusts, slotId: value},
   );
 
-  /// Forgets the adjustments of slots not in [slotIds]. A deleted element's id
-  /// can be handed out again, and the new one must not come out filtered.
-  SlotContent keepingAdjusts(Iterable<String> slotIds) {
+  /// Forgets the adjustments and text effects of slots not in [slotIds]. A
+  /// deleted element's id can be handed out again, and the new one must not
+  /// come out filtered or outlined.
+  SlotContent keepingEffects(Iterable<String> slotIds) {
     final kept = slotIds.toSet();
-    if (adjusts.keys.every(kept.contains)) return this;
-    return _copy(
-      adjusts: {
-        for (final e in adjusts.entries)
-          if (kept.contains(e.key)) e.key: e.value,
-      },
-    );
+    if (adjusts.keys.every(kept.contains) && looks.keys.every(kept.contains)) {
+      return this;
+    }
+    Map<String, T> only<T>(Map<String, T> map) => {
+      for (final e in map.entries)
+        if (kept.contains(e.key)) e.key: e.value,
+    };
+    return _copy(adjusts: only(adjusts), looks: only(looks));
   }
 
   static Map<String, T> _without<T>(Map<String, T> map, String slotId) => {
@@ -332,6 +344,13 @@ class SlotContent {
 
   SlotContent withWeight(String slotId, int value) =>
       _copy(weights: {...weights, slotId: value});
+
+  SlotContent withLook(String slotId, TextLook value) =>
+      _copy(looks: {...looks, slotId: value});
+
+  /// Back to the template's own text effects.
+  SlotContent withoutLook(String slotId) =>
+      _copy(looks: _without(looks, slotId));
 
   SlotContent withPanelBackground(String panelId, Color value) =>
       _copy(panelBackgrounds: {...panelBackgrounds, panelId: value});
@@ -448,6 +467,7 @@ class SlotContent {
     fonts: fonts,
     alignments: alignments,
     weights: weights,
+    looks: looks,
     hiddenLayers: hiddenLayers,
     gridOverrides: gridOverrides,
     // panelBackgrounds / layerOrders / addedLayers / addedPanels are
@@ -469,6 +489,7 @@ class SlotContent {
     Map<String, String>? fonts,
     Map<String, String>? alignments,
     Map<String, int>? weights,
+    Map<String, TextLook>? looks,
     Map<String, Color>? panelBackgrounds,
     Map<String, List<String>>? layerOrders,
     Map<String, bool>? hiddenLayers,
@@ -490,6 +511,7 @@ class SlotContent {
     fonts: fonts ?? this.fonts,
     alignments: alignments ?? this.alignments,
     weights: weights ?? this.weights,
+    looks: looks ?? this.looks,
     panelBackgrounds: panelBackgrounds ?? this.panelBackgrounds,
     layerOrders: layerOrders ?? this.layerOrders,
     hiddenLayers: hiddenLayers ?? this.hiddenLayers,
@@ -498,3 +520,7 @@ class SlotContent {
     addedPanels: addedPanels ?? this.addedPanels,
   );
 }
+
+/// The effects [layer] is drawn with: the user's, whole, or its own.
+TextLook effectiveLook(TextLayer layer, SlotContent content) =>
+    content.lookFor(layer.slotId) ?? TextLook.fromLayer(layer);

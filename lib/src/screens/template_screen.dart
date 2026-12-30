@@ -22,6 +22,7 @@ import '../model/slide_aware.dart';
 import '../model/slide_ops.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/text_look.dart';
 import '../model/video_clip.dart';
 import '../model/video_slides.dart';
 import '../rendering/adjusted.dart';
@@ -41,6 +42,7 @@ import '../widgets/insert_sheets.dart';
 import '../widgets/layer_ui.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/slide_strip.dart';
+import '../widgets/text_look_panel.dart';
 import '../widgets/text_style_bar.dart';
 
 /// Renders one template and lets the user fill its slots (spec §12),
@@ -199,6 +201,12 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// painted ([_shownContent]): it reaches [_content], as one undo step, when
   /// the panel closes.
   ({String slotId, ColorAdjust draft})? _adjusting;
+
+  /// The same for the Text style panel; a null draft is the template's look.
+  /// At most one of the two panels is open.
+  ({String slotId, TextLook? draft})? _styling;
+
+  bool get _panelOpen => _adjusting != null || _styling != null;
 
   // The first-open panel was skipped ("Skip — edit text first").
   bool _firstOpenSkipped = false;
@@ -362,10 +370,29 @@ class _TemplateScreenState extends State<TemplateScreen>
   }
 
   /// [_content] as the canvas shows it: with the look being tried out.
-  SlotContent get _shownContent => switch (_adjusting) {
-    null => _content,
-    (:final slotId, :final draft) => _content.withAdjust(slotId, draft),
-  };
+  SlotContent get _shownContent {
+    if (_adjusting case (:final slotId, :final draft)) {
+      return _content.withAdjust(slotId, draft);
+    }
+    if (_styling case (:final slotId, :final draft)) {
+      return draft == null
+          ? _content.withoutLook(slotId)
+          : _content.withLook(slotId, draft);
+    }
+    return _content;
+  }
+
+  /// Whether the open panel changed anything.
+  bool get _panelChanged {
+    final shown = _shownContent;
+    if (_adjusting case (:final slotId, draft: _)) {
+      return shown.adjustFor(slotId) != _content.adjustFor(slotId);
+    }
+    if (_styling case (:final slotId, draft: _)) {
+      return shown.lookFor(slotId) != _content.lookFor(slotId);
+    }
+    return false;
+  }
 
   void _setAdjust(ColorAdjust draft) {
     final adjusting = _adjusting;
@@ -374,15 +401,29 @@ class _TemplateScreenState extends State<TemplateScreen>
     setState(() => _adjusting = (slotId: adjusting.slotId, draft: draft));
   }
 
-  /// Closes the Adjust panel. Only Cancel drops the look ([keep] false);
-  /// moving on in any other way — Done, another element, Export — keeps it.
-  void _closeAdjust({required bool keep}) {
-    final adjusting = _adjusting;
-    if (adjusting == null) return;
+  /// [draft] null, or no different from the template's own look, is no override.
+  void _setLook(TextLayer layer, TextLook? draft) {
+    if (_styling?.slotId != layer.slotId) return;
+    setState(
+      () => _styling = (
+        slotId: layer.slotId,
+        draft: draft == TextLook.fromLayer(layer) ? null : draft,
+      ),
+    );
+  }
+
+  /// Closes the Adjust or Text style panel. Only Cancel drops the look ([keep]
+  /// false); moving on in any other way — Done, another element, Export —
+  /// keeps it.
+  void _closePanel({required bool keep}) {
+    if (!_panelOpen) return;
     final next = _shownContent;
-    final before = _content.adjustFor(adjusting.slotId);
-    setState(() => _adjusting = null);
-    if (keep && next.adjustFor(adjusting.slotId) != before) _edit(next);
+    final changed = _panelChanged;
+    setState(() {
+      _adjusting = null;
+      _styling = null;
+    });
+    if (keep && changed) _edit(next);
   }
 
   void _undoEdit() {
@@ -960,7 +1001,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     _record();
     setState(() {
       _document = removeSlide(_doc, index);
-      _content = _content.keepingAdjusts(_doc.slotIds);
+      _content = _content.keepingEffects(_doc.slotIds);
       _lastTouchedSlide = index.clamp(0, _doc.slideCount - 1);
       _selectedSlot = null;
       _editingSlot = null;
@@ -1017,11 +1058,12 @@ class _TemplateScreenState extends State<TemplateScreen>
     _record();
     setState(() {
       _document = removeLayer(_doc, layer.id);
-      _content = _content.keepingAdjusts(_doc.slotIds);
+      _content = _content.keepingEffects(_doc.slotIds);
       if (_selectionKeys(layer).contains(_selectedSlot)) {
         _selectedSlot = null;
         _editingSlot = null;
         _adjusting = null;
+        _styling = null;
       }
     });
   }
@@ -1090,6 +1132,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     switch (source) {
       case TextLayer l:
         final token = _uniqueToken('text');
+        final look = effectiveLook(l, _content);
         selectKey = token;
         next = _content;
         _document = appendLayer(
@@ -1106,6 +1149,11 @@ class _TemplateScreenState extends State<TemplateScreen>
             fontWeight: _content.weightFor(l.slotId) ?? l.fontWeight,
             color: _content.colorFor(l.slotId) ?? l.color,
             alignment: _content.alignmentFor(l.slotId) ?? l.alignment,
+            letterSpacing: look.letterSpacing,
+            lineHeight: look.lineHeight,
+            stroke: look.stroke,
+            shadow: look.shadow,
+            background: look.background,
           ),
         );
         final text = _content.textFor(l.slotId);
@@ -1280,13 +1328,10 @@ class _TemplateScreenState extends State<TemplateScreen>
     // Leaving the editor: flush unsaved content, then drop photo files only
     // the (now dead) undo history still referenced. Both are queued on the
     // store, so the cleanup runs strictly after the final save.
-    if (_adjusting case (:final slotId, draft: _)) {
-      // Left with the Adjust panel open: what was on screen is what stays.
-      final shown = _shownContent;
-      if (shown.adjustFor(slotId) != _content.adjustFor(slotId)) {
-        _content = shown;
-        _dirty = true;
-      }
+    if (_panelChanged) {
+      // Left with a panel open: what was on screen is what stays.
+      _content = _shownContent;
+      _dirty = true;
     }
     _saveProject();
     final store = widget.projects;
@@ -1656,7 +1701,7 @@ class _TemplateScreenState extends State<TemplateScreen>
     final isText = _allLayers.any((l) => l is TextLayer && l.slotId == slotId);
     final wasSelected = _selectedSlot == slotId;
     if (!wasSelected) {
-      _closeAdjust(keep: true);
+      _closePanel(keep: true);
       _previewAudible = false;
       // Same tick the snap/rotation locks use — selection is a physical event.
       HapticFeedback.selectionClick();
@@ -1667,6 +1712,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       });
     }
     if (isText && wasSelected) {
+      _closePanel(keep: true);
       setState(() => _editingSlot = slotId);
     }
   }
@@ -1706,7 +1752,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// slot's photo icon. Also selects the slot so its handles are ready when
   /// the user returns from the picker.
   void _onPickImage(String slotId) {
-    if (slotId != _selectedSlot) _closeAdjust(keep: true);
+    if (slotId != _selectedSlot) _closePanel(keep: true);
     setState(() {
       _selectedSlot = slotId;
       _editingSlot = null;
@@ -1829,7 +1875,7 @@ class _TemplateScreenState extends State<TemplateScreen>
   /// editor's cursor) live inside the boundary and would end up in the PNG.
   Future<void> _openExport() async {
     if (_exporting) return;
-    _closeAdjust(keep: true);
+    _closePanel(keep: true);
     final videos = placedVideos(_doc, _content);
     if (videos.any((v) => v.crossesCut)) {
       showLayerMessage(
@@ -1980,18 +2026,7 @@ class _TemplateScreenState extends State<TemplateScreen>
             // The slot has a look of its own already.
             mark: adjust == null
                 ? null
-                : Semantics(
-                    label: 'On',
-                    child: Container(
-                      key: const ValueKey('adjust-active'),
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: context.colors.rouge,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
+                : const ActiveDot(key: ValueKey('adjust-active')),
             dense: true,
             height: AppSpace.minTarget,
             onPressed: () => setState(() {
@@ -2020,9 +2055,25 @@ class _TemplateScreenState extends State<TemplateScreen>
       }
       _setAdjust(draft.withPreset(preset?.id));
     },
-    onCancel: () => _closeAdjust(keep: false),
-    onDone: () => _closeAdjust(keep: true),
+    onCancel: () => _closePanel(keep: false),
+    onDone: () => _closePanel(keep: true),
   );
+
+  Widget _textLookPanel(TextLayer layer, TextLook? draft) {
+    final original = TextLook.fromLayer(layer);
+    return TextLookPanel(
+      key: ValueKey('bar-style-${layer.slotId}'),
+      value: draft ?? original,
+      original: original,
+      textColor: _content.colorFor(layer.slotId) ?? layer.color,
+      isPro: _entitlements.isPro.value,
+      onChanged: (look) => _setLook(layer, look),
+      onReset: draft == null ? null : () => _setLook(layer, null),
+      onLocked: _requirePro,
+      onCancel: () => _closePanel(keep: false),
+      onDone: () => _closePanel(keep: true),
+    );
+  }
 
   /// The contextual bar of a slot holding a video: what it is, playing, plus
   /// replace, trim and sound. Same height as the photo's.
@@ -2157,14 +2208,14 @@ class _TemplateScreenState extends State<TemplateScreen>
                   IconButton(
                     icon: const Icon(Symbols.undo),
                     tooltip: 'Undo',
-                    onPressed: _undoStack.isEmpty || _adjusting != null
+                    onPressed: _undoStack.isEmpty || _panelOpen
                         ? null
                         : () => _undoEdit(),
                   ),
                   IconButton(
                     icon: const Icon(Symbols.redo),
                     tooltip: 'Redo',
-                    onPressed: _redoStack.isEmpty || _adjusting != null
+                    onPressed: _redoStack.isEmpty || _panelOpen
                         ? null
                         : () => _redoEdit(),
                   ),
@@ -2503,7 +2554,7 @@ class _TemplateScreenState extends State<TemplateScreen>
                           onPickImage: (slotId) => _onPickImage(slotId),
                           onSlotDelete: (slotId) => _deleteSelected(slotId),
                           onCanvasTap: () {
-                            _closeAdjust(keep: true);
+                            _closePanel(keep: true);
                             setState(() {
                               _selectedSlot = null;
                               _editingSlot = null;
@@ -2618,7 +2669,7 @@ class _TemplateScreenState extends State<TemplateScreen>
                       : measureTextLayer(
                           context,
                           textLayer,
-                          _content,
+                          _shownContent,
                           widget.fontResolver,
                         );
                   final chromeBox = target == null
@@ -2829,6 +2880,12 @@ class _TemplateScreenState extends State<TemplateScreen>
     }
     final textLayer = _selectedTextLayer();
     if (textLayer != null) {
+      if (_styling case (
+        :final slotId,
+        :final draft,
+      ) when slotId == textLayer.slotId) {
+        return _textLookPanel(textLayer, draft);
+      }
       final weight =
           _content.weightFor(textLayer.slotId) ?? textLayer.fontWeight;
       return TextStyleBar(
@@ -2867,6 +2924,15 @@ class _TemplateScreenState extends State<TemplateScreen>
           _content.withScale(textLayer.slotId, v),
           coalesce: 'scale:${textLayer.slotId}',
         ),
+        hasOwnLook: _content.lookFor(textLayer.slotId) != null,
+        onStyle: () => setState(() {
+          // The outline doesn't show while typing.
+          _editingSlot = null;
+          _styling = (
+            slotId: textLayer.slotId,
+            draft: _content.lookFor(textLayer.slotId),
+          );
+        }),
         onDuplicate: () => _duplicateSelected(textLayer.slotId),
         onDelete: () => _deleteSelected(textLayer.slotId),
         onDone: _closeContextBar,

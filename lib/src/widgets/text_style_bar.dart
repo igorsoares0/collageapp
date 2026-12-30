@@ -5,6 +5,7 @@ import '../rendering/template_canvas.dart' show googleFontsResolver;
 import '../theme.dart';
 import 'color_picker.dart';
 import 'editor_toolbar.dart' show ContextBarHeader, ContextBarShell;
+import 'layer_ui.dart';
 
 /// Typefaces offered for text slots. Mirrors the editor's EDITOR_FONTS so a
 /// template's original font is always among the choices (and the current
@@ -75,7 +76,7 @@ const List<Color> kColorChoices = [
 
 /// Contextual bar shown while a text slot is selected: the shared header
 /// (eyebrow, Duplicate, Delete, Done), then alignment / bold / size on one
-/// row, typeface specimens, and colour chips. Every choice is a per-slot
+/// row, typeface specimens, and colour chips next to the Style button. Every choice is a per-slot
 /// override stored in SlotContent, never a mutation of the template.
 class TextStyleBar extends StatelessWidget {
   final String currentFont;
@@ -92,6 +93,12 @@ class TextStyleBar extends StatelessWidget {
   final ValueChanged<String> onAlignment;
   final VoidCallback onBoldToggle;
   final ValueChanged<double> onScale;
+
+  /// Opens the Text style panel (spacing, outline, shadow, background).
+  final VoidCallback onStyle;
+
+  /// The user changed something in there already.
+  final bool hasOwnLook;
   final VoidCallback onDuplicate;
   final VoidCallback onDelete;
   final VoidCallback onDone;
@@ -112,6 +119,8 @@ class TextStyleBar extends StatelessWidget {
     required this.onAlignment,
     required this.onBoldToggle,
     required this.onScale,
+    required this.onStyle,
+    this.hasOwnLook = false,
     required this.onDuplicate,
     required this.onDelete,
     required this.onDone,
@@ -179,7 +188,29 @@ class TextStyleBar extends StatelessWidget {
               ],
             ),
           ),
-          _ColorRow(currentColor: currentColor, onColor: onColor),
+          Row(
+            children: [
+              Expanded(
+                child: ColorRow(currentColor: currentColor, onColor: onColor),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 12, right: 20),
+                child: SizedBox(
+                  width: 98,
+                  child: SecondaryButton(
+                    label: 'Style',
+                    icon: Symbols.text_format,
+                    mark: hasOwnLook
+                        ? const ActiveDot(key: ValueKey('style-active'))
+                        : null,
+                    dense: true,
+                    height: 40,
+                    onPressed: onStyle,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -187,12 +218,17 @@ class TextStyleBar extends StatelessWidget {
 }
 
 /// Square colour chips followed by the custom-picker trigger. Shared by the
-/// text and background bars so both offer the same "any colour" affordance.
-class _ColorRow extends StatelessWidget {
+/// text and background bars and the Text style panel, so all offer the same
+/// "any colour" affordance.
+class ColorRow extends StatelessWidget {
   final Color currentColor;
   final ValueChanged<Color> onColor;
 
-  const _ColorRow({required this.currentColor, required this.onColor});
+  const ColorRow({
+    super.key,
+    required this.currentColor,
+    required this.onColor,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -335,7 +371,7 @@ class BackgroundColorBar extends StatelessWidget {
       onDone: onDone,
       child: Padding(
         padding: const EdgeInsets.only(top: 12),
-        child: _ColorRow(currentColor: currentColor, onColor: onColor),
+        child: ColorRow(currentColor: currentColor, onColor: onColor),
       ),
     );
   }

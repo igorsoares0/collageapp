@@ -401,8 +401,8 @@ void main() {
 
     test('goes when its slot does', () {
       final two = base.withAdjust('b', look);
-      expect(two.keepingAdjusts(['b', 'c']).adjusts.keys, ['b']);
-      expect(two.keepingAdjusts(['a', 'b']), same(two));
+      expect(two.keepingEffects(['b', 'c']).adjusts.keys, ['b']);
+      expect(two.keepingEffects(['a', 'b']), same(two));
     });
   });
 

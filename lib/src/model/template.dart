@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'text_look.dart';
+
 /// Highest template schema this renderer understands. Templates above this
 /// are filtered out during sync instead of being rendered incorrectly.
 /// Mirror of CURRENT_SCHEMA_VERSION in the editor (lib/template/types.ts).
@@ -306,6 +308,7 @@ sealed class Layer {
           imageAssetId: json['imageAssetId'] as String?,
         );
       case 'text':
+        final look = TextLook.fromJson(json);
         return TextLayer(
           id: json['id'] as String,
           hidden: hidden,
@@ -318,6 +321,11 @@ sealed class Layer {
           fontWeight: (json['fontWeight'] as num).toInt(),
           color: parseHexColor(json['color'] as String),
           alignment: json['alignment'] as String,
+          letterSpacing: look.letterSpacing,
+          lineHeight: look.lineHeight,
+          stroke: look.stroke,
+          shadow: look.shadow,
+          background: look.background,
         );
       case 'shape':
         return ShapeLayer(
@@ -422,6 +430,15 @@ class TextLayer extends Layer {
   final Color color;
   final String alignment;
 
+  /// The optional effects, all in em and all absent on a plain text. Read them
+  /// together through [TextLook.fromLayer]; a user override (SlotContent.looks)
+  /// replaces the five at once.
+  final double letterSpacing;
+  final double? lineHeight;
+  final TextStroke? stroke;
+  final TextShadowSpec? shadow;
+  final TextBackground? background;
+
   const TextLayer({
     required super.id,
     required super.hidden,
@@ -434,6 +451,11 @@ class TextLayer extends Layer {
     required this.fontWeight,
     required this.color,
     required this.alignment,
+    this.letterSpacing = 0,
+    this.lineHeight,
+    this.stroke,
+    this.shadow,
+    this.background,
   });
 
   @override
@@ -450,7 +472,143 @@ class TextLayer extends Layer {
     'fontWeight': fontWeight,
     'color': colorToHex(color),
     'alignment': alignment,
+    ...TextLook.fromLayer(this).toJson(),
   };
+}
+
+/// Reads number [key] of a text effect, held inside its allowed range so an
+/// out-of-range template still renders.
+double emField(
+  Map<String, dynamic> json,
+  String key,
+  double min,
+  double max, [
+  double fallback = 0,
+]) => ((json[key] as num?)?.toDouble() ?? fallback).clamp(min, max);
+
+/// A text's outline. [width] (em) is what shows OUTSIDE the letter.
+class TextStroke {
+  final Color color;
+  final double width;
+
+  const TextStroke({required this.color, required this.width});
+
+  factory TextStroke.fromJson(Map<String, dynamic> json) => TextStroke(
+    color: parseHexColor(json['color'] as String? ?? ''),
+    width: emField(json, 'width', .01, .3, .06),
+  );
+
+  Map<String, dynamic> toJson() => {'color': colorToHex(color), 'width': width};
+
+  TextStroke copyWith({Color? color, double? width}) =>
+      TextStroke(color: color ?? this.color, width: width ?? this.width);
+
+  @override
+  bool operator ==(Object other) =>
+      other is TextStroke && other.color == color && other.width == width;
+
+  @override
+  int get hashCode => Object.hash(color, width);
+}
+
+/// A text's drop shadow, in em; [blur] 0 is a hard one.
+class TextShadowSpec {
+  final Color color;
+  final double blur, dx, dy;
+
+  const TextShadowSpec({
+    required this.color,
+    required this.blur,
+    required this.dx,
+    required this.dy,
+  });
+
+  factory TextShadowSpec.fromJson(Map<String, dynamic> json) => TextShadowSpec(
+    color: parseHexColor(json['color'] as String? ?? ''),
+    blur: emField(json, 'blur', 0, 1),
+    dx: emField(json, 'dx', -1, 1),
+    dy: emField(json, 'dy', -1, 1),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'color': colorToHex(color),
+    'blur': blur,
+    'dx': dx,
+    'dy': dy,
+  };
+
+  TextShadowSpec copyWith({
+    Color? color,
+    double? blur,
+    double? dx,
+    double? dy,
+  }) => TextShadowSpec(
+    color: color ?? this.color,
+    blur: blur ?? this.blur,
+    dx: dx ?? this.dx,
+    dy: dy ?? this.dy,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is TextShadowSpec &&
+      other.color == color &&
+      other.blur == blur &&
+      other.dx == dx &&
+      other.dy == dy;
+
+  @override
+  int get hashCode => Object.hash(color, blur, dx, dy);
+}
+
+/// The rounded box behind a text: the text's own box grown by the padding.
+class TextBackground {
+  final Color color;
+  final double paddingX, paddingY, radius;
+
+  const TextBackground({
+    required this.color,
+    required this.paddingX,
+    required this.paddingY,
+    required this.radius,
+  });
+
+  factory TextBackground.fromJson(Map<String, dynamic> json) => TextBackground(
+    color: parseHexColor(json['color'] as String? ?? ''),
+    paddingX: emField(json, 'paddingX', 0, 2),
+    paddingY: emField(json, 'paddingY', 0, 2),
+    radius: emField(json, 'radius', 0, 2),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'color': colorToHex(color),
+    'paddingX': paddingX,
+    'paddingY': paddingY,
+    'radius': radius,
+  };
+
+  TextBackground copyWith({
+    Color? color,
+    double? paddingX,
+    double? paddingY,
+    double? radius,
+  }) => TextBackground(
+    color: color ?? this.color,
+    paddingX: paddingX ?? this.paddingX,
+    paddingY: paddingY ?? this.paddingY,
+    radius: radius ?? this.radius,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is TextBackground &&
+      other.color == color &&
+      other.paddingX == paddingX &&
+      other.paddingY == paddingY &&
+      other.radius == radius;
+
+  @override
+  int get hashCode => Object.hash(color, paddingX, paddingY, radius);
 }
 
 class ShapeLayer extends Layer {
@@ -651,19 +809,24 @@ List<double> _doubleList(dynamic value) =>
     (value as List<dynamic>).map((e) => (e as num).toDouble()).toList();
 
 /// Formats a color as the editor's "#RRGGBB" — the inverse of
-/// [parseHexColor]. Alpha is dropped; template colors are opaque by contract.
+/// [parseHexColor]. A translucent one (only a text's outline, shadow and
+/// background may be) becomes "#RRGGBBAA".
 String colorToHex(Color color) {
-  final rgb = color.toARGB32() & 0xFFFFFF;
-  return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  final argb = color.toARGB32();
+  String hex(int value, int digits) =>
+      value.toRadixString(16).padLeft(digits, '0').toUpperCase();
+  final alpha = argb >>> 24;
+  return '#${hex(argb & 0xFFFFFF, 6)}${alpha == 0xFF ? '' : hex(alpha, 2)}';
 }
 
-/// Parses "#RRGGBB" (the editor's color format). Falls back to black so a
-/// malformed color degrades visibly instead of crashing the render.
+/// Parses "#RRGGBB" (the editor's color format) or "#RRGGBBAA". Falls back to
+/// black so a malformed color degrades visibly instead of crashing the render.
 Color parseHexColor(String hex) {
   final cleaned = hex.replaceFirst('#', '');
   final value = int.tryParse(cleaned, radix: 16);
-  if (value == null || cleaned.length != 6) {
-    return const Color(0xFF000000);
-  }
-  return Color(0xFF000000 | value);
+  return switch (cleaned.length) {
+    6 when value != null => Color(0xFF000000 | value),
+    8 when value != null => Color((value & 0xFF) << 24 | value >>> 8),
+    _ => const Color(0xFF000000),
+  };
 }

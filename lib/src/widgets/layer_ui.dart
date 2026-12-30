@@ -474,6 +474,24 @@ class ProBadge extends StatelessWidget {
   }
 }
 
+/// On a button whose panel already changed something.
+class ActiveDot extends StatelessWidget {
+  const ActiveDot({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'On',
+    child: Container(
+      width: 6,
+      height: 6,
+      decoration: BoxDecoration(
+        color: context.colors.rouge,
+        shape: BoxShape.circle,
+      ),
+    ),
+  );
+}
+
 /// A 1px hairline, ink or rule.
 class Hairline extends StatelessWidget {
   /// Defaults to the edition's rule.

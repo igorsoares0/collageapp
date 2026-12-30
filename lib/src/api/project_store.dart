@@ -10,6 +10,7 @@ import '../model/color_adjust.dart';
 import '../model/migrate_v4.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/text_look.dart';
 import '../model/video_clip.dart';
 
 /// Highest project FILE layout this app understands — independent of the
@@ -454,6 +455,7 @@ Map<String, dynamic> _encodeContent(SlotContent c) => {
   'fonts': c.fonts,
   'alignments': c.alignments,
   'weights': c.weights,
+  'looks': {for (final e in c.looks.entries) e.key: e.value.toJson()},
   'panelBackgrounds': {
     for (final e in c.panelBackgrounds.entries) e.key: colorToHex(e.value),
   },
@@ -496,6 +498,10 @@ SlotContent _decodeContent(Map<String, dynamic> json, Directory imagesDir) {
     weights: {
       for (final e in section('weights').entries)
         e.key: (e.value as num).toInt(),
+    },
+    looks: {
+      for (final e in section('looks').entries)
+        e.key: TextLook.fromJson(e.value as Map<String, dynamic>),
     },
     panelBackgrounds: _colors(section('panelBackgrounds')),
     layerOrders: {

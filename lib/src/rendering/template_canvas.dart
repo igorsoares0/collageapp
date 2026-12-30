@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../model/asset_record.dart';
 import '../model/slot_content.dart';
 import '../model/template.dart';
+import '../model/text_look.dart';
 import '../model/video_clip.dart';
 import '../theme.dart';
 import 'adjusted.dart';
@@ -3145,25 +3147,34 @@ class _TextSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = _textSlotStyle(layer, content, fontResolver);
     final align = _textSlotAlign(layer, content);
+    final look = effectiveLook(layer, content);
     if (editing) {
       // The editor hugs the typed text just like the display Text below
       // (IntrinsicWidth re-runs on every text layout — RenderBox invalidates
       // cached intrinsics up the tree — so the box grows per keystroke).
       // minWidth keeps the caret visible on empty text; maxWidth preserves
-      // the wrap width.
+      // the wrap width. No outline while typing: that takes two stacked texts,
+      // and a TextField draws one.
       return ConstrainedBox(
         key: fieldKey,
         constraints: BoxConstraints(
           minWidth: layer.fontSize,
           maxWidth: wrapWidth ?? layer.width,
         ),
-        child: IntrinsicWidth(
-          child: _InlineTextEditor(
-            initial: content.textFor(layer.slotId) ?? '',
-            hint: layer.slotId,
-            style: style,
-            textAlign: align,
-            onChanged: (value) => onTextChanged?.call(layer.slotId, value),
+        child: _onBackground(
+          look.background,
+          IntrinsicWidth(
+            child: _InlineTextEditor(
+              initial: content.textFor(layer.slotId) ?? '',
+              hint: layer.slotId,
+              // On the ambient style, as a Text would be: a TextField starts
+              // from another one, whose line height moved the glyphs.
+              style: DefaultTextStyle.of(
+                context,
+              ).style.merge(style).copyWith(shadows: _shadows(look.shadow)),
+              textAlign: align,
+              onChanged: (value) => onTextChanged?.call(layer.slotId, value),
+            ),
           ),
         ),
       );
@@ -3172,32 +3183,146 @@ class _TextSlot extends StatelessWidget {
     // box): the selection chrome and resize handles then wrap the text
     // itself, not the model box. _slot's frame re-aligns the hugged
     // paragraph inside the model box so the glyphs never move.
+    Widget glyphs = _glyphs(look, style, align);
+    if (look.letterSpacing != 0 && align != TextAlign.left) {
+      // Same size, laid out at exactly its own width: given room to spare, the
+      // engine drops the spacing before the first letter of a centred or
+      // right-aligned line, and the text sits off-centre in its own box.
+      glyphs = IntrinsicWidth(child: glyphs);
+    }
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: wrapWidth ?? layer.width),
-      child: Text(
-        _textSlotData(layer, content),
-        style: style,
-        textAlign: align,
-      ),
+      child: _onBackground(look.background, glyphs),
     );
   }
+
+  /// The text itself, with its shadow and outline. Neither changes its size.
+  Widget _glyphs(TextLook look, TextStyle style, TextAlign align) {
+    Text text(TextStyle style) =>
+        Text(_textSlotData(layer, content), style: style, textAlign: align);
+    final stroke = look.stroke;
+    if (stroke == null) {
+      return text(style.copyWith(shadows: _shadows(look.shadow)));
+    }
+    final fill = text(style);
+    // Centred on the letter's edge, and the fill on top hides the inner half:
+    // hence twice the width that shows.
+    final outline = ExcludeSemantics(
+      child: text(
+        style.copyWith(
+          foreground: Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 * stroke.width * layer.fontSize
+            ..strokeJoin = StrokeJoin.round
+            ..color = stroke.color,
+        ),
+      ),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (_shadows(look.shadow)?.single case final shadow?)
+          // A TextStyle shadow is cast by the letters alone, never by a stroke:
+          // most of it would sit hidden under the outline. So this one is made
+          // from the outlined text's own silhouette.
+          ExcludeSemantics(
+            child: Transform.translate(
+              offset: shadow.offset,
+              child: ImageFiltered(
+                enabled: shadow.blurRadius > 0,
+                imageFilter: ImageFilter.blur(
+                  sigmaX: shadow.blurSigma,
+                  sigmaY: shadow.blurSigma,
+                  tileMode: TileMode.decal,
+                ),
+                child: ColorFiltered(
+                  colorFilter: ColorFilter.mode(shadow.color, BlendMode.srcIn),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [outline, fill],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        outline,
+        fill,
+      ],
+    );
+  }
+
+  List<Shadow>? _shadows(TextShadowSpec? shadow) => shadow == null
+      ? null
+      : [
+          Shadow(
+            color: shadow.color,
+            offset: Offset(shadow.dx, shadow.dy) * layer.fontSize,
+            blurRadius: shadow.blur * layer.fontSize,
+          ),
+        ];
+
+  /// Paints [background] behind [child] and past its edges, leaving the size
+  /// alone: selection, snapping and the cut check all go by the text's own box.
+  Widget _onBackground(TextBackground? background, Widget child) =>
+      background == null
+      ? child
+      : CustomPaint(
+          painter: _TextBackgroundPainter(background, layer.fontSize),
+          child: child,
+        );
+}
+
+class _TextBackgroundPainter extends CustomPainter {
+  final TextBackground background;
+  final double fontSize;
+
+  const _TextBackgroundPainter(this.background, this.fontSize);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Rect.fromLTRB(
+      -background.paddingX * fontSize,
+      -background.paddingY * fontSize,
+      size.width + background.paddingX * fontSize,
+      size.height + background.paddingY * fontSize,
+    );
+    final radius = math.min(background.radius * fontSize, box.shortestSide / 2);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box, Radius.circular(radius)),
+      Paint()..color = background.color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_TextBackgroundPainter old) =>
+      old.background != background || old.fontSize != fontSize;
 }
 
 /// What a (non-editing) text slot displays. Shared with [measureTextLayer].
 String _textSlotData(TextLayer layer, SlotContent content) =>
     content.textFor(layer.slotId) ?? layer.slotId;
 
-/// The style a text slot renders with. Shared with [measureTextLayer].
+/// The style a text slot renders with, less what doesn't move a glyph (outline
+/// and shadow). Shared with [measureTextLayer].
 TextStyle _textSlotStyle(
   TextLayer layer,
   SlotContent content,
   FontResolver fontResolver,
 ) {
   final weight = content.weightFor(layer.slotId) ?? layer.fontWeight;
+  final look = effectiveLook(layer, content);
   final base = TextStyle(
     fontSize: layer.fontSize,
     fontWeight: FontWeight.values[(weight / 100).round().clamp(1, 9) - 1],
     color: content.colorFor(layer.slotId) ?? layer.color,
+    letterSpacing: look.letterSpacing == 0
+        ? null
+        : look.letterSpacing * layer.fontSize,
+    height: look.lineHeight,
+    // Half above and half below, which is where the web editor (Konva) puts it.
+    leadingDistribution: look.lineHeight == null
+        ? null
+        : TextLeadingDistribution.even,
   );
   return fontResolver(content.fontFor(layer.slotId) ?? layer.fontFamily, base);
 }
@@ -3337,6 +3462,7 @@ class _InlineTextEditorState extends State<_InlineTextEditor> {
             hintText: _controller.text.isEmpty ? widget.hint : null,
             hintStyle: widget.style.copyWith(
               color: widget.style.color?.withValues(alpha: 0.4),
+              shadows: const [],
             ),
           ),
           onChanged: widget.onChanged,

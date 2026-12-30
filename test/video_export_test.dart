@@ -248,6 +248,66 @@ void main() {
       expect(filtered.sublist((180 * 400 + 200) * 4).take(4), [0, 0, 0, 0]);
     });
 
+    testWidgets('text effects over the video come out as drawn', (
+      tester,
+    ) async {
+      const text = TextLayer(
+        id: 'text_1',
+        hidden: false,
+        slotId: 'title',
+        x: 100,
+        y: 200,
+        width: 200,
+        fontFamily: 'Inter',
+        fontSize: 40,
+        fontWeight: 400,
+        color: white,
+        alignment: 'center',
+        stroke: TextStroke(color: Color(0xFFD00000), width: .06),
+        shadow: TextShadowSpec(
+          color: Color(0x80000000),
+          blur: .2,
+          dx: .3,
+          dy: .3,
+        ),
+        background: TextBackground(
+          color: Color(0x8099DDFF),
+          paddingX: .5,
+          paddingY: .3,
+          radius: .2,
+        ),
+      );
+      final stage = Stage(
+        tester,
+        videoDocument(extra: [text]),
+        placed().withText('title', 'Ab'),
+      );
+      final overlay = matteOverlay(
+        (await stage.pixels(0, const VideoMatte(color: white))).rgba,
+        (await stage.pixels(0, const VideoMatte(color: black))).rgba,
+      );
+      const video = Color(0xFF20C060);
+      final wanted = await stage.pixels(0, const VideoMatte(color: video));
+      final under = [0x20, 0xC0, 0x60];
+      var worst = 0, solid = 0, between = 0;
+      for (var y = 180; y < 280; y++) {
+        for (var x = 100; x < 300; x++) {
+          final i = (y * 400 + x) * 4;
+          final alpha = overlay[i + 3];
+          if (alpha == 255) solid++;
+          if (alpha > 0 && alpha < 255) between++;
+          for (var c = 0; c < 3; c++) {
+            final got = overlay[i + c] + under[c] * (255 - alpha) / 255;
+            final off = (got - wanted.rgba[i + c]).abs().round();
+            if (off > worst) worst = off;
+          }
+        }
+      }
+      expect(worst, lessThanOrEqualTo(3));
+      expect(solid, greaterThan(1000), reason: 'letters and outline');
+      expect(between, greaterThan(1000), reason: 'background and shadow');
+    });
+
     testWidgets('a transparent background exports over black, not half-gone', (
       tester,
     ) async {
