@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -10,13 +7,16 @@ import '../api/project_store.dart';
 import '../api/template_api.dart';
 import '../api/template_store.dart';
 import '../model/asset_record.dart';
-import '../model/migrate_v4.dart';
-import '../model/slot_content.dart';
+import '../model/home_blocks.dart';
 import '../model/template.dart';
 import '../rendering/template_canvas.dart';
 import '../theme.dart';
+import '../widgets/category_block.dart';
+import '../widgets/collection_chrome.dart';
 import '../widgets/layer_ui.dart';
+import '../widgets/template_folio.dart';
 import '../widgets/template_meta.dart';
+import 'catalog_screen.dart';
 import 'projects_screen.dart';
 import 'settings_screen.dart';
 import 'template_preview_screen.dart';
@@ -56,12 +56,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final _projects = ProjectStore();
   late Future<IndexResult> _index;
 
-  // Frames/stickers for the folios' live renders.
-  List<AssetRecord> _assets = [];
-
-  // Category index selection; null = All. A stale selection (category gone
-  // after a refresh) reads as All — see the guard in [_buildDiscover].
-  String? _category;
+  // Frames/stickers for the folios' live renders. A notifier: "See all" reads
+  // it too, and may be open before the catalog lands.
+  final _assets = ValueNotifier<List<AssetRecord>>(const []);
 
   // Bottom-bar destination: 0 Discover, 1 Projects. The create button in the
   // bar is an action, not a destination — it never lands here.
@@ -74,26 +71,38 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _loadAssets();
   }
 
+  @override
+  void dispose() {
+    _assets.dispose();
+    super.dispose();
+  }
+
   /// Best-effort, like the preview screen: offline (or on error) the folios
   /// simply render without catalog frames/stickers.
   Future<void> _loadAssets() async {
     try {
       final result = await _store.loadAssets();
-      if (mounted) setState(() => _assets = result.assets);
+      if (mounted) _assets.value = result.assets;
     } catch (_) {
       // Seeds only.
     }
   }
 
-  Future<void> _refresh() async {
+  /// Starts a fresh index load. "See all" refreshes through here as well, so
+  /// the home underneath never shows an older collection.
+  Future<IndexResult> _reload() {
     final next = _store.loadIndex();
     // Block body: an arrow closure would RETURN the assigned Future, which
     // setState forbids (and the assertion would abort the rebuild).
     setState(() {
       _index = next;
     });
+    return next;
+  }
+
+  Future<void> _refresh() async {
     try {
-      await next;
+      await _reload();
     } catch (_) {
       // The FutureBuilder renders the error state.
     }
@@ -120,6 +129,30 @@ class _GalleryScreenState extends State<GalleryScreen> {
           projects: _projects,
           fontResolver: widget.fontResolver,
           catalog: catalog,
+        ),
+      ),
+    );
+  }
+
+  /// "See all", filtered to [category] (null = everything). [loaded] is the
+  /// index already on screen, if any, so the grid shows at once.
+  void _openCatalog({String? category, IndexResult? loaded}) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CatalogScreen(
+          index: _index,
+          loaded: loaded,
+          category: category,
+          onReload: _reload,
+          store: _store,
+          entitlements: _entitlements,
+          assets: _assets,
+          fontResolver: widget.fontResolver,
+          onOpen: _openTemplate,
+          onProjects: () {
+            Navigator.of(context).pop();
+            setState(() => _tab = 1);
+          },
         ),
       ),
     );
@@ -205,49 +238,48 @@ class _GalleryScreenState extends State<GalleryScreen> {
         final failed = !loading && snapshot.hasError;
         final result = (loading || failed) ? null : snapshot.data!;
 
-        final slivers = <Widget>[
-          SliverToBoxAdapter(
-            child: _Masthead(
-              offline: result?.fromCache ?? false,
-              onSettings: _openSettings,
-            ),
-          ),
-        ];
-
         if (failed) {
           // The exception itself is developer material — a socket error or a
           // status code tells the user nothing and reads as a broken app. It
           // goes to the log; the screen offers the one thing that can help.
           debugPrint('Template index failed: ${snapshot.error}');
-          slivers.add(
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: _OutOfReach(
-                onRetry: _refresh,
-                onProjects: () => setState(() => _tab = 1),
-              ),
-            ),
-          );
-        } else {
-          slivers.add(const SliverToBoxAdapter(child: _Headline()));
-          if (result == null) {
-            // Ghost folios where the real ones will land.
-            slivers.add(const SliverToBoxAdapter(child: _SkeletonFolios()));
-          } else {
-            slivers.addAll(_collectionSlivers(result.templates));
-          }
         }
 
         return RefreshIndicator(
           onRefresh: _refresh,
           color: context.colors.ink,
           backgroundColor: context.colors.paper,
-          // Rebuilds when a purchase lands so every "Pro" fades out in place.
-          child: ValueListenableBuilder<bool>(
-            valueListenable: _entitlements.isPro,
-            builder: (context, _, _) => CustomScrollView(
+          // Rebuilds when a purchase lands so every "Pro" fades out in place,
+          // and when the frames/stickers catalog arrives.
+          child: ListenableBuilder(
+            listenable: Listenable.merge([_entitlements.isPro, _assets]),
+            builder: (context, _) => CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
-              slivers: slivers,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: _Masthead(
+                    offline: result?.fromCache ?? false,
+                    onBrowseAll: () => _openCatalog(loaded: result),
+                    onSettings: _openSettings,
+                  ),
+                ),
+                if (failed)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: OutOfReach(
+                      onRetry: _refresh,
+                      onProjects: () => setState(() => _tab = 1),
+                    ),
+                  )
+                else ...[
+                  const SliverToBoxAdapter(child: _Headline()),
+                  if (result == null)
+                    // Ghost folios where the real ones will land.
+                    const SliverToBoxAdapter(child: _HomeSkeleton())
+                  else
+                    ..._collectionSlivers(result),
+                ],
+              ],
             ),
           ),
         );
@@ -255,472 +287,55 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
-  List<Widget> _collectionSlivers(List<TemplateSummary> templates) {
+  List<Widget> _collectionSlivers(IndexResult result) {
+    final templates = result.templates;
     if (templates.isEmpty) {
-      return [
+      return const [
         SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 24, 20, 48),
-            child: Text(
-              'No templates published yet.',
-              style: AppType.bodyS.copyWith(color: context.colors.inkSoft),
-            ),
-          ),
+          child: CollectionEmpty('No templates published yet.'),
         ),
       ];
     }
-    final counts = <String, int>{};
-    for (final t in templates) {
-      final c = t.category;
-      if (c != null) counts[c] = (counts[c] ?? 0) + 1;
-    }
-    final categories = counts.keys.toList()..sort();
-    final active = categories.contains(_category) ? _category : null;
-    final visible = active == null
-        ? templates
-        : [
-            for (final t in templates)
-              if (t.category == active) t,
-          ];
-
-    final ctx = _FolioContext(
+    final ctx = FolioContext(
       store: _store,
       fontResolver: widget.fontResolver,
-      catalog: _assets,
+      catalog: _assets.value,
       isPro: _entitlements.isPro.value,
       onOpen: _openTemplate,
     );
-    final rows = _rhythm(visible.skip(1).toList());
+    final featured = templates.first;
+    final blocks = homeBlocks(templates);
 
     return [
-      if (categories.isNotEmpty)
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: _CategoryIndexDelegate(
-            total: templates.length,
-            categories: categories,
-            counts: counts,
-            active: active,
-            onSelect: (c) => setState(() => _category = c),
-          ),
-        ),
       SliverToBoxAdapter(
-        child: _AppearFromBelow(
-          key: ValueKey('featured-${active ?? ''}-${visible.first.id}'),
+        child: AppearFromBelow(
+          key: ValueKey('featured-${featured.id}'),
           order: 0,
-          child: _Featured(summary: visible.first, ctx: ctx),
+          child: _Featured(summary: featured, ctx: ctx),
         ),
       ),
       SliverList.builder(
-        itemCount: rows.length,
-        itemBuilder: (context, i) => _AppearFromBelow(
-          // Re-keyed per filter so switching sections replays the entrance.
-          key: ValueKey('row-${active ?? ''}-${rows[i].first.$2.id}'),
-          order: i + 1,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 48),
-            child: _RhythmRow(row: rows[i], ctx: ctx),
-          ),
-        ),
+        itemCount: blocks.length,
+        itemBuilder: (context, i) {
+          final block = blocks[i];
+          return AppearFromBelow(
+            key: ValueKey('block-${block.category}'),
+            order: i + 1,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 44),
+              child: CategoryBlock(
+                block: block,
+                ctx: ctx,
+                onSeeAll: () =>
+                    _openCatalog(category: block.category, loaded: result),
+              ),
+            ),
+          );
+        },
       ),
       const SliverToBoxAdapter(child: _EndNote()),
     ];
   }
-}
-
-// ── Rhythm ────────────────────────────────────────────────────────────────
-
-/// The collection's row kinds, in the order they cycle: a wide folio with its
-/// caption beside it, a staggered pair, a full-bleed sequence, a wide folio
-/// with the caption on the left, and a centred folio.
-enum _RowKind { wideLeft, pair, sequence, wideRight, centered }
-
-const _kRhythm = _RowKind.values;
-
-/// One row: its kind and its folios as (collection number, template).
-typedef _Row = ({_RowKind kind, List<(int, TemplateSummary)> folios});
-
-extension on _Row {
-  (int, TemplateSummary) get first => folios.first;
-}
-
-/// Lays [rest] (the collection after the featured template) into rows. Numbers
-/// continue from the featured N° 01.
-List<_Row> _rhythm(List<TemplateSummary> rest) {
-  final rows = <_Row>[];
-  var i = 0;
-  var k = 0;
-  while (i < rest.length) {
-    final kind = _kRhythm[k % _kRhythm.length];
-    final take = kind == _RowKind.pair ? math.min(2, rest.length - i) : 1;
-    rows.add((
-      kind: take == 1 && kind == _RowKind.pair ? _RowKind.centered : kind,
-      folios: [for (var j = 0; j < take; j++) (i + j + 2, rest[i + j])],
-    ));
-    i += take;
-    k++;
-  }
-  return rows;
-}
-
-/// Width of [span] columns of the 6-column grid inside [width].
-double _span(double width, int span) {
-  const gutter = AppSpace.gutter;
-  final col = (width - 5 * gutter) / 6;
-  return span * col + (span - 1) * gutter;
-}
-
-class _FolioContext {
-  final TemplateStore store;
-  final FontResolver fontResolver;
-  final List<AssetRecord> catalog;
-  final bool isPro;
-  final ValueChanged<TemplateSummary> onOpen;
-
-  const _FolioContext({
-    required this.store,
-    required this.fontResolver,
-    required this.catalog,
-    required this.isPro,
-    required this.onOpen,
-  });
-}
-
-class _RhythmRow extends StatelessWidget {
-  final _Row row;
-  final _FolioContext ctx;
-
-  const _RhythmRow({required this.row, required this.ctx});
-
-  @override
-  Widget build(BuildContext context) {
-    return switch (row.kind) {
-      _RowKind.sequence => _SequenceFolio(
-        number: row.first.$1,
-        summary: row.first.$2,
-        ctx: ctx,
-      ),
-      _ => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AppSpace.margin),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final w = constraints.maxWidth;
-            switch (row.kind) {
-              case _RowKind.wideLeft:
-              case _RowKind.wideRight:
-                return _WideFolio(
-                  number: row.first.$1,
-                  summary: row.first.$2,
-                  ctx: ctx,
-                  width: w,
-                  captionLeft: row.kind == _RowKind.wideRight,
-                );
-              case _RowKind.pair:
-                final (n1, a) = row.folios[0];
-                final (n2, b) = row.folios[1];
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Staggered: the left folio sits lower.
-                    Padding(
-                      padding: const EdgeInsets.only(top: 56),
-                      child: _StackedFolio(
-                        number: n1,
-                        summary: a,
-                        ctx: ctx,
-                        width: _span(w, 3),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpace.gutter),
-                    _StackedFolio(
-                      number: n2,
-                      summary: b,
-                      ctx: ctx,
-                      width: _span(w, 3),
-                    ),
-                  ],
-                );
-              default:
-                final cw = _span(w, 4);
-                return Padding(
-                  padding: EdgeInsets.only(left: (w - cw) / 2),
-                  child: _StackedFolio(
-                    number: row.first.$1,
-                    summary: row.first.$2,
-                    ctx: ctx,
-                    width: cw,
-                    pageable: true,
-                    showNumber: false,
-                  ),
-                );
-            }
-          },
-        ),
-      ),
-    };
-  }
-}
-
-// ── Folio plumbing ───────────────────────────────────────────────────────
-
-/// What a folio knows once its template has loaded from the prefetch cache.
-class _FolioData {
-  final Template template;
-  final Document document;
-  final List<AssetRecord> catalog;
-
-  const _FolioData(this.template, this.document, this.catalog);
-
-  int get slideCount => document.slideCount;
-}
-
-/// Loads a template once (from the prefetch cache — the collection never hits
-/// the network per folio) and hands its document to [builder], together with
-/// the folio's page index and its press animation.
-///
-/// Also owns the folio's tap: the image dims 6% and the caption rule draws
-/// left to right over 160ms, then the preview opens.
-class _FolioShell extends StatefulWidget {
-  final TemplateSummary summary;
-  final _FolioContext ctx;
-  final Widget Function(
-    BuildContext context,
-    _FolioData? data,
-    ValueNotifier<int> page,
-    Animation<double> press,
-  )
-  builder;
-
-  const _FolioShell({
-    super.key,
-    required this.summary,
-    required this.ctx,
-    required this.builder,
-  });
-
-  @override
-  State<_FolioShell> createState() => _FolioShellState();
-}
-
-class _FolioShellState extends State<_FolioShell>
-    with SingleTickerProviderStateMixin {
-  late final Future<TemplateResult> _template = widget.ctx.store
-      .loadTemplateCached(widget.summary.id);
-
-  /// Ticks only — a page change repaints the ticks row, never the canvases.
-  final _page = ValueNotifier<int>(0);
-
-  late final AnimationController _press = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 160),
-  );
-
-  bool _opening = false;
-
-  @override
-  void dispose() {
-    _page.dispose();
-    _press.dispose();
-    super.dispose();
-  }
-
-  Future<void> _onTap() async {
-    if (_opening) return;
-    _opening = true;
-    try {
-      if (!MediaQuery.disableAnimationsOf(context)) {
-        await _press.forward(from: 0);
-      }
-      if (!mounted) return;
-      widget.ctx.onOpen(widget.summary);
-    } finally {
-      _opening = false;
-      // Undo the press once the preview has covered the folio.
-      Future<void>.delayed(const Duration(milliseconds: 400), () {
-        if (mounted) _press.value = 0;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: widget.summary.name,
-      child: GestureDetector(
-        // Opaque: the whole folio (cover AND caption) opens the preview. The
-        // cover's PageView keeps horizontal drags; taps reach here.
-        behavior: HitTestBehavior.opaque,
-        onTap: _onTap,
-        child: FutureBuilder<TemplateResult>(
-          future: _template,
-          builder: (context, snapshot) {
-            final result = snapshot.data;
-            _FolioData? data;
-            if (result != null) {
-              // The published template folded into the continuous model, so
-              // a panorama really spans slides instead of being echoed.
-              final document = migrateToV4(
-                result.template,
-                const SlotContent(),
-              ).document;
-              data = _FolioData(result.template, document, [
-                ...widget.ctx.catalog,
-                ...result.assets,
-              ]);
-            }
-            return widget.builder(context, data, _page, _press);
-          },
-        ),
-      ),
-    );
-  }
-}
-
-/// A folio's cover: slide 1 (or every slide, pageable) at the template's own
-/// aspect, with the page edges behind and the press dim on top.
-class _Cover extends StatelessWidget {
-  final TemplateSummary summary;
-  final _FolioContext ctx;
-  final _FolioData? data;
-  final double width;
-  final bool pageable;
-  final ValueNotifier<int> page;
-  final Animation<double> press;
-
-  const _Cover({
-    required this.summary,
-    required this.ctx,
-    required this.data,
-    required this.width,
-    required this.pageable,
-    required this.page,
-    required this.press,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final height = width / aspectRatioOf(summary.aspectRatio);
-    return SizedBox(
-      key: ValueKey('template-cover-${summary.id}'),
-      width: width,
-      height: height,
-      child: PageEdges(
-        slides: data?.slideCount ?? 1,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Shared with the preview's canvas: the cover flies into place.
-            Hero(
-              tag: 'template-${summary.id}',
-              child: ColoredBox(
-                color: context.colors.paperDeep,
-                child: _artwork(),
-              ),
-            ),
-            IgnorePointer(
-              child: AnimatedBuilder(
-                animation: press,
-                builder: (context, _) => ColoredBox(
-                  color: context.colors.ink.withValues(
-                    alpha: 0.06 * press.value,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _artwork() {
-    final d = data;
-    if (d == null) return _staticThumb(summary);
-    if (!pageable || d.slideCount < 2) {
-      // The boundary is not decoration: a cover is expensive to paint and
-      // never changes once built, so without it every folio repaints on
-      // every frame of a scroll.
-      return RepaintBoundary(
-        child: Center(
-          child: IgnorePointer(
-            child: SlideView(
-              document: d.document,
-              slideIndex: 0,
-              fontResolver: ctx.fontResolver,
-              assetCatalog: d.catalog,
-              showTemplatePhotos: true,
-            ),
-          ),
-        ),
-      );
-    }
-    return PageView.builder(
-      itemCount: d.slideCount,
-      onPageChanged: (i) => page.value = i,
-      itemBuilder: (context, i) => Center(
-        // Inert: the folio's GestureDetector keeps the tap, the PageView
-        // keeps the horizontal drag.
-        child: IgnorePointer(
-          child: SlideView(
-            document: d.document,
-            slideIndex: i,
-            fontResolver: ctx.fontResolver,
-            assetCatalog: d.catalog,
-            showTemplatePhotos: true,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-Widget _staticThumb(TemplateSummary summary) {
-  final thumb = summary.thumbnailDataUrl;
-  return thumb != null && thumb.contains(',')
-      ? Image.memory(base64Decode(thumb.split(',').last), fit: BoxFit.cover)
-      : const SizedBox.expand();
-}
-
-/// The caption's top rule: 1px ink, with a heavier stroke drawing left to
-/// right while the folio is pressed.
-class _CaptionRule extends StatelessWidget {
-  final Animation<double> press;
-
-  const _CaptionRule({required this.press});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 2,
-      child: AnimatedBuilder(
-        animation: press,
-        builder: (context, _) => Stack(
-          children: [
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: Hairline(color: context.colors.ink),
-            ),
-            FractionallySizedBox(
-              widthFactor: press.value,
-              child: Container(height: 2, color: context.colors.ink),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-Widget _ticksFor(_FolioData? data, ValueNotifier<int> page) {
-  final n = data?.slideCount ?? 0;
-  if (n < 2) return const SizedBox(height: 3);
-  return ValueListenableBuilder<int>(
-    valueListenable: page,
-    builder: (context, p, _) => Ticks(count: n, active: p),
-  );
 }
 
 // ── Folio layouts ────────────────────────────────────────────────────────
@@ -729,7 +344,7 @@ Widget _ticksFor(_FolioData? data, ValueNotifier<int> page) {
 /// sideways (bleeding off the right edge), ticks, name and meta.
 class _Featured extends StatelessWidget {
   final TemplateSummary summary;
-  final _FolioContext ctx;
+  final FolioContext ctx;
 
   const _Featured({required this.summary, required this.ctx});
 
@@ -749,15 +364,14 @@ class _Featured extends StatelessWidget {
     // Whole device pixels: with a fractional width every seam lands mid-
     // pixel, both neighbours antialias it, and the background shows through
     // as a hairline between slides that should read as one image.
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    slideW = (slideW * dpr).floorToDouble() / dpr;
+    slideW = snapToPixels(context, slideW);
     slideH = slideW / aspect;
     // Flush: a carousel is one continuous image, so neighbouring slides
     // touch and anything crossing a cut continues across it.
     const gap = 0.0;
     final viewport = screen - AppSpace.margin;
 
-    return _FolioShell(
+    return FolioShell(
       key: ValueKey('template-card-${summary.id}'),
       summary: summary,
       ctx: ctx,
@@ -785,7 +399,7 @@ class _Featured extends StatelessWidget {
                         child: SizedBox(
                           key: ValueKey('template-cover-${summary.id}'),
                           width: slideW,
-                          child: _staticThumb(summary),
+                          child: staticThumb(summary),
                         ),
                       )
                     : _FeaturedPages(
@@ -803,7 +417,7 @@ class _Featured extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-            child: _ticksFor(data, page),
+            child: folioTicks(data, page),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
@@ -841,8 +455,8 @@ class _Featured extends StatelessWidget {
 
 class _FeaturedPages extends StatelessWidget {
   final Key coverKey;
-  final _FolioData data;
-  final _FolioContext ctx;
+  final FolioData data;
+  final FolioContext ctx;
   final ValueNotifier<int> page;
   final Animation<double> press;
   final double fraction;
@@ -965,355 +579,18 @@ class _FractionPageViewState extends State<_FractionPageView> {
   );
 }
 
-/// A wide (4-column) folio with its caption in the remaining 2 columns,
-/// bottom-aligned: ticks, a big italic number, rule, category, name, meta.
-class _WideFolio extends StatelessWidget {
-  final int number;
-  final TemplateSummary summary;
-  final _FolioContext ctx;
-  final double width;
-  final bool captionLeft;
-
-  const _WideFolio({
-    required this.number,
-    required this.summary,
-    required this.ctx,
-    required this.width,
-    required this.captionLeft,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final coverW = _span(width, 4);
-    final captionW = _span(width, 2);
-    return _FolioShell(
-      key: ValueKey('template-card-${summary.id}'),
-      summary: summary,
-      ctx: ctx,
-      builder: (context, data, page, press) {
-        final cover = _Cover(
-          summary: summary,
-          ctx: ctx,
-          data: data,
-          width: coverW,
-          pageable: true,
-          page: page,
-          press: press,
-        );
-        final caption = SizedBox(
-          width: captionW,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!captionLeft) ...[
-                _ticksFor(data, page),
-                const SizedBox(height: 18),
-              ],
-              Text(twoDigits(number), style: AppType.numeral(40)),
-              const SizedBox(height: 10),
-              _CaptionRule(press: press),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  if (summary.category != null)
-                    Expanded(child: Eyebrow(summary.category!, size: 11))
-                  else
-                    const Spacer(),
-                  ProMark(visible: summary.premium && !ctx.isPro, size: 11),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(summary.name, style: AppType.captionTitle),
-              const SizedBox(height: 6),
-              Text(
-                metaLabel(summary.aspectRatio, data?.slideCount),
-                style: AppType.caption.copyWith(color: context.colors.inkSoft),
-              ),
-              if (captionLeft) ...[
-                const SizedBox(height: 14),
-                _ticksFor(data, page),
-              ],
-            ],
-          ),
-        );
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: captionLeft
-              ? [caption, const SizedBox(width: AppSpace.gutter), cover]
-              : [cover, const SizedBox(width: AppSpace.gutter), caption],
-        );
-      },
-    );
-  }
-}
-
-/// A folio with its caption underneath: rule, category + number/Pro, name,
-/// meta. Narrow (3-column) folios are static and open on tap; the centred
-/// 4-column one pages.
-class _StackedFolio extends StatelessWidget {
-  final int number;
-  final TemplateSummary summary;
-  final _FolioContext ctx;
-  final double width;
-  final bool pageable;
-  final bool showNumber;
-
-  const _StackedFolio({
-    required this.number,
-    required this.summary,
-    required this.ctx,
-    required this.width,
-    this.pageable = false,
-    this.showNumber = true,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return _FolioShell(
-      key: ValueKey('template-card-${summary.id}'),
-      summary: summary,
-      ctx: ctx,
-      builder: (context, data, page, press) => SizedBox(
-        width: width,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _Cover(
-              summary: summary,
-              ctx: ctx,
-              data: data,
-              width: width,
-              pageable: pageable,
-              page: page,
-              press: press,
-            ),
-            if (pageable) ...[
-              const SizedBox(height: 12),
-              _ticksFor(data, page),
-            ],
-            const SizedBox(height: 12),
-            _CaptionRule(press: press),
-            const SizedBox(height: 10),
-            if (showNumber) ...[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: summary.category == null
-                        ? const SizedBox.shrink()
-                        : Eyebrow(summary.category!, size: 11),
-                  ),
-                  ProMark(visible: summary.premium && !ctx.isPro, size: 11),
-                  const SizedBox(width: 8),
-                  Text(twoDigits(number), style: AppType.numeral(18)),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(summary.name, style: AppType.captionTitle),
-              const SizedBox(height: 6),
-              Text(
-                [
-                  formatNameOf(summary.aspectRatio),
-                  metaLabel(summary.aspectRatio, data?.slideCount),
-                ].join(' '),
-                style: AppType.caption.copyWith(color: context.colors.inkSoft),
-              ),
-            ] else
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: Text(summary.name, style: AppType.title(22))),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        ProMark(
-                          visible: summary.premium && !ctx.isPro,
-                          size: 11,
-                        ),
-                        Text(
-                          [
-                            ?summary.category,
-                            if (data != null) slidesLabel(data.slideCount),
-                          ].join(' · '),
-                          textAlign: TextAlign.end,
-                          style: AppType.caption.copyWith(
-                            color: context.colors.inkSoft,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The full-bleed sequence: the template's whole continuous document as one
-/// strip running off the right edge — "read as a sequence".
-class _SequenceFolio extends StatelessWidget {
-  final int number;
-  final TemplateSummary summary;
-  final _FolioContext ctx;
-
-  const _SequenceFolio({
-    required this.number,
-    required this.summary,
-    required this.ctx,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context).width;
-    final content = screen - 2 * AppSpace.margin;
-    final aspect = aspectRatioOf(summary.aspectRatio);
-    final height = math.min(content * 0.47, 240.0);
-    final slideW = height * aspect;
-    return _FolioShell(
-      key: ValueKey('template-card-${summary.id}'),
-      summary: summary,
-      ctx: ctx,
-      builder: (context, data, page, press) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Eyebrow(
-                    'N° ${twoDigits(number)} — Read as a sequence',
-                  ),
-                ),
-                ProMark(visible: summary.premium && !ctx.isPro),
-                if (data != null) ...[
-                  const SizedBox(width: 10),
-                  Text(
-                    slidesLabel(data.slideCount),
-                    style: AppType.caption.copyWith(
-                      color: context.colors.inkSoft,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          SizedBox(
-            key: ValueKey('template-cover-${summary.id}'),
-            height: height,
-            child: Stack(
-              children: [
-                data == null
-                    ? Padding(
-                        padding: const EdgeInsets.only(left: AppSpace.margin),
-                        child: SizedBox(
-                          width: slideW,
-                          height: height,
-                          child: _staticThumb(summary),
-                        ),
-                      )
-                    : SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpace.margin,
-                        ),
-                        child: Hero(
-                          tag: 'template-${summary.id}',
-                          child: _DocumentStrip(
-                            data: data,
-                            ctx: ctx,
-                            height: height,
-                          ),
-                        ),
-                      ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: AnimatedBuilder(
-                      animation: press,
-                      builder: (context, _) => ColoredBox(
-                        color: context.colors.ink.withValues(
-                          alpha: 0.06 * press.value,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(child: Text(summary.name, style: AppType.title(26))),
-                const SizedBox(width: 12),
-                Text(
-                  [
-                    ?summary.category,
-                    ratioLabelOf(summary.aspectRatio),
-                  ].join(' · '),
-                  style: AppType.caption.copyWith(
-                    color: context.colors.inkSoft,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A template's whole continuous document at [height] — one canvas, so the
-/// slides sit flush and anything crossing a cut continues unbroken.
-class _DocumentStrip extends StatelessWidget {
-  final _FolioData data;
-  final _FolioContext ctx;
-  final double height;
-
-  const _DocumentStrip({
-    required this.data,
-    required this.ctx,
-    required this.height,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final doc = data.document;
-    final scale = height / doc.slideHeight;
-    return RepaintBoundary(
-      child: IgnorePointer(
-        child: SizedBox(
-          width: doc.contentWidth * scale,
-          height: height,
-          child: CanvasView(
-            document: doc,
-            content: const SlotContent(),
-            fontResolver: ctx.fontResolver,
-            assetCatalog: data.catalog,
-            showTemplatePhotos: true,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 // ── Discover chrome ──────────────────────────────────────────────────────
 
 class _Masthead extends StatelessWidget {
   final bool offline;
+  final VoidCallback onBrowseAll;
   final VoidCallback onSettings;
 
-  const _Masthead({required this.offline, required this.onSettings});
+  const _Masthead({
+    required this.offline,
+    required this.onBrowseAll,
+    required this.onSettings,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1330,6 +607,8 @@ class _Masthead extends StatelessWidget {
                   style: AppType.serif(26, italic: true, tracking: -.02),
                 ),
               ),
+              TextLink('Browse all', size: 13, onTap: onBrowseAll),
+              const SizedBox(width: 8),
               IconButton(
                 icon: const Icon(Symbols.settings, size: 24),
                 tooltip: 'Settings',
@@ -1338,25 +617,9 @@ class _Masthead extends StatelessWidget {
             ],
           ),
           if (offline)
-            Padding(
-              padding: const EdgeInsets.only(top: 6, right: 12),
-              child: Row(
-                children: [
-                  Icon(
-                    Symbols.cloud_off,
-                    size: 15,
-                    color: context.colors.rouge,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Eyebrow(
-                      'Offline — saved copies',
-                      size: 11,
-                      color: context.colors.rouge,
-                    ),
-                  ),
-                ],
-              ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6, right: 12),
+              child: OfflineNote(),
             ),
         ],
       ),
@@ -1368,14 +631,20 @@ class _Headline extends StatelessWidget {
   const _Headline();
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 26, 20, 26),
-    child: SerifHeadline(
-      roman: 'Make something',
-      italic: 'worth keeping.',
-      breakLine: true,
-      style: AppType.display,
-    ),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 26, 20, 26),
+        child: SerifHeadline(
+          roman: 'Make something',
+          italic: 'worth keeping.',
+          breakLine: true,
+          style: AppType.display,
+        ),
+      ),
+      const Hairline(),
+    ],
   );
 }
 
@@ -1403,322 +672,50 @@ class _EndNote extends StatelessWidget {
   );
 }
 
-class _OutOfReach extends StatelessWidget {
-  final VoidCallback onRetry;
-  final VoidCallback onProjects;
-
-  const _OutOfReach({required this.onRetry, required this.onProjects});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 32, 20, 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SerifHeadline(
-            roman: 'The collection',
-            italic: 'is out of reach.',
-            breakLine: true,
-            style: AppType.headline,
-          ),
-          const SizedBox(height: 18),
-          Text(
-            "Couldn't load templates. Check your connection and try again "
-            '— your projects are still here.',
-            style: AppType.body.copyWith(color: context.colors.inkSoft),
-          ),
-          const SizedBox(height: 28),
-          SecondaryButton(
-            label: 'Try again',
-            icon: Symbols.refresh,
-            onPressed: onRetry,
-          ),
-          const SizedBox(height: 8),
-          Center(child: TextLink('Open Projects', onTap: onProjects)),
-        ],
-      ),
-    );
-  }
-}
-
-/// The category index: Newsreader words with a superscript count, sticky
-/// under the headline. Bordered 1px ink on top, 1px rule beneath.
-class _CategoryIndexDelegate extends SliverPersistentHeaderDelegate {
-  final int total;
-  final List<String> categories;
-  final Map<String, int> counts;
-  final String? active;
-  final ValueChanged<String?> onSelect;
-
-  _CategoryIndexDelegate({
-    required this.total,
-    required this.categories,
-    required this.counts,
-    required this.active,
-    required this.onSelect,
-  });
-
-  static const double _height = 54;
+/// The home while the index loads: a featured ghost and two block ghosts,
+/// each with its header and a pair of covers.
+class _HomeSkeleton extends StatelessWidget {
+  const _HomeSkeleton();
 
   @override
-  double get minExtent => _height;
-
-  @override
-  double get maxExtent => _height;
-
-  @override
-  bool shouldRebuild(_CategoryIndexDelegate old) => true;
-
-  @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlaps) {
-    return Container(
-      decoration: BoxDecoration(
-        color: context.colors.paper,
-        border: Border(
-          top: BorderSide(color: context.colors.ink),
-          bottom: BorderSide(color: context.colors.rule),
-        ),
-      ),
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: AppSpace.margin),
-        children: [
-          _CategoryWord(
-            label: 'All',
-            count: total,
-            selected: active == null,
-            onTap: () => onSelect(null),
-          ),
-          for (final c in categories)
-            _CategoryWord(
-              label: c,
-              count: counts[c] ?? 0,
-              selected: active == c,
-              onTap: () => onSelect(c),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CategoryWord extends StatelessWidget {
-  final String label;
-  final int count;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _CategoryWord({
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = selected ? context.colors.ink : context.colors.stone;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.only(right: 24),
-          child: Align(
-            alignment: Alignment.bottomLeft,
-            child: Container(
-              padding: const EdgeInsets.only(bottom: 9),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: selected ? context.colors.ink : Colors.transparent,
-                  ),
-                ),
-              ),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: label),
-                    WidgetSpan(
-                      alignment: PlaceholderAlignment.top,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 3),
-                        child: Text(
-                          '$count',
-                          style: AppType.sans(
-                            11,
-                            color: selected
-                                ? context.colors.rouge
-                                : context.colors.stone,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                style: AppType.category.copyWith(color: color),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Breathing ghost folios in the collection's ragged silhouette, shown while
-/// the index loads: paperDeep ↔ table at 900ms, static under reduced motion.
-class _SkeletonFolios extends StatefulWidget {
-  const _SkeletonFolios();
-
-  @override
-  State<_SkeletonFolios> createState() => _SkeletonFoliosState();
-}
-
-class _SkeletonFoliosState extends State<_SkeletonFolios>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _pulse.stop();
-      _pulse.value = 0;
-    } else if (!_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 28, 20, 0),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final w = constraints.maxWidth;
-          return AnimatedBuilder(
-            animation: _pulse,
-            builder: (context, _) {
-              final tone = Color.lerp(
-                context.colors.paperDeep,
-                context.colors.table,
-                Curves.easeInOut.transform(_pulse.value),
-              )!;
-              Widget block(double bw, double bh) =>
-                  Container(width: bw, height: bh, color: tone);
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  block(w * .45, 12),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 28, 20, 40),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final pair = snapToPixels(context, (w - AppSpace.gutter) / 2);
+        return Breathing(
+          builder: (context, tone) {
+            Widget ghost(double bw, double bh) =>
+                Container(width: bw, height: bh, color: tone);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ghost(w * .45, 12),
+                const SizedBox(height: 16),
+                ghost(w * .71, w * .71 * 1.25),
+                for (var i = 0; i < 2; i++) ...[
+                  const SizedBox(height: 44),
+                  const Hairline(),
                   const SizedBox(height: 16),
-                  block(w * .71, w * .71 * 1.25),
-                  const SizedBox(height: 48),
+                  ghost(w * .4, 22),
+                  const SizedBox(height: 22),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      block(_span(w, 4), _span(w, 4) / (9 / 16)),
+                      ghost(pair, pair / (4 / 5)),
                       const SizedBox(width: AppSpace.gutter),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          block(_span(w, 1), 30),
-                          const SizedBox(height: 12),
-                          block(_span(w, 2), 14),
-                          const SizedBox(height: 8),
-                          block(_span(w, 2) * .7, 10),
-                        ],
-                      ),
+                      ghost(pair, pair / (9 / 16)),
                     ],
                   ),
                 ],
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// One-shot entrance for collection rows: fade in while sliding up, staggered
-/// by [order] (capped so deep rows don't wait). Runs once per element — a
-/// rebuild (e.g. the unlock flip) never replays it.
-class _AppearFromBelow extends StatefulWidget {
-  final int order;
-  final Widget child;
-
-  const _AppearFromBelow({super.key, required this.order, required this.child});
-
-  @override
-  State<_AppearFromBelow> createState() => _AppearFromBelowState();
-}
-
-class _AppearFromBelowState extends State<_AppearFromBelow>
-    with SingleTickerProviderStateMixin {
-  // The stagger is an Interval inside one controller run — no timers, so
-  // widget tests never end with one pending.
-  static const int _kStepMs = 40;
-  static const int _kFadeMs = 240;
-
-  late final int _delayMs = _kStepMs * widget.order.clamp(0, 8);
-  late final AnimationController _in = AnimationController(
-    vsync: this,
-    duration: Duration(milliseconds: _delayMs + _kFadeMs),
+              ],
+            );
+          },
+        );
+      },
+    ),
   );
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _in.value = 1;
-    } else {
-      _in.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _in.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final curve = CurvedAnimation(
-      parent: _in,
-      curve: Interval(
-        _delayMs / (_delayMs + _kFadeMs),
-        1,
-        curve: Curves.easeOutCubic,
-      ),
-    );
-    return FadeTransition(
-      opacity: curve,
-      child: SlideTransition(
-        position: Tween(
-          begin: const Offset(0, 0.04),
-          end: Offset.zero,
-        ).animate(curve),
-        child: widget.child,
-      ),
-    );
-  }
 }
 
 // ── Navigation ───────────────────────────────────────────────────────────

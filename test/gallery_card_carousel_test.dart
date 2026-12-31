@@ -1,208 +1,142 @@
-import 'dart:io';
-
-import 'package:collageapp/src/api/entitlements.dart';
-import 'package:collageapp/src/api/template_api.dart';
-import 'package:collageapp/src/api/template_store.dart';
 import 'package:collageapp/src/rendering/template_canvas.dart';
-import 'package:collageapp/src/screens/gallery_screen.dart';
-import 'package:collageapp/src/screens/template_preview_screen.dart';
+import 'package:collageapp/src/widgets/layer_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
-TextStyle testFontResolver(String family, TextStyle base) => base;
+import 'gallery_support.dart';
 
-/// Home cards render the real template document, not the stored thumbnail —
-/// multi-panel ones as mini carousels that swipe sideways, single-panel ones
-/// as a plain canvas. See _CardCarousel in gallery_screen.dart.
+/// Home covers render the real template document, not the stored thumbnail:
+/// multi-slide ones swipe sideways inside the cover, single-slide ones are a
+/// plain canvas. The page itself keeps scrolling vertically.
 void main() {
-  late Directory tmp;
+  final collection = [
+    tpl('featured', slides: 3),
+    tpl('multi', slides: 3),
+    tpl('single', aspect: '9:16'),
+    // More ticks than a half-width cover has room for at full size.
+    tpl('long', slides: 20, category: 'Lifestyle'),
+    tpl('long2', slides: 2, category: 'Lifestyle'),
+    tpl('m1', category: 'Minimal'),
+    tpl('m2', category: 'Minimal'),
+  ];
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('gallery_card_carousel_test');
-  });
-
-  tearDown(() async {
-    for (var attempt = 0; ; attempt++) {
-      try {
-        await tmp.delete(recursive: true);
-        return;
-      } on FileSystemException {
-        if (attempt >= 4) rethrow;
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-    }
-  });
-
-  const indexBody =
-      '[{"id":"tpl_multi","name":"Multi","schemaVersion":2,'
-      '"aspectRatio":"9:16","category":null,"premium":false,'
-      '"thumbnailDataUrl":null},'
-      '{"id":"tpl_single","name":"Single","schemaVersion":2,'
-      '"aspectRatio":"9:16","category":null,"premium":false,'
-      '"thumbnailDataUrl":null}]';
-
-  String panel(String id, String fill) =>
-      '{"id":"$id","backgroundColor":"#FFFFFF","layers":['
-      '{"type":"shape","id":"s_$id","x":100,"y":100,'
-      '"width":300,"height":300,"fill":"$fill"}]}';
-
-  String template(String id, List<String> panels) =>
-      '{"template":{"id":"$id","schemaVersion":2,"version":1,"name":"$id",'
-      '"aspectRatio":"story","canvas":{"width":1080,"height":1920},'
-      '"panels":[${panels.join(',')}]}}';
-
-  TemplateStore store() => TemplateStore(
-    api: TemplateApi(
-      client: MockClient(
-        (req) async => switch (req.url.path) {
-          '/api/templates' => http.Response(indexBody, 200),
-          '/api/assets' => http.Response('[]', 200),
-          '/api/templates/tpl_multi' => http.Response(
-            template('tpl_multi', [
-              panel('p1', '#FF0066'),
-              panel('p2', '#00CC77'),
-            ]),
-            200,
-          ),
-          _ => http.Response(
-            template('tpl_single', [panel('p1', '#3366FF')]),
-            200,
-          ),
-        },
-      ),
-    ),
-    cacheDirOverride: tmp,
-  );
-
-  /// Same real-IO pattern as paywall_gate_test: the store reads and writes
-  /// its cache with dart:io, so tests run in runAsync and wait by polling.
-  Future<void> pumpUntil(
-    WidgetTester tester,
-    bool Function() done, {
-    required String reason,
-  }) async {
-    for (var i = 0; i < 500 && !done(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(done(), isTrue, reason: reason);
-  }
-
-  // Cards carry no visible name anymore — locate them by their per-template
-  // key (see _TemplateCard in gallery_screen.dart).
-  Finder cardOf(String id) => find.byKey(ValueKey('template-card-$id'));
-
-  Future<void> pumpGallery(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(800, 1400);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: GalleryScreen(
-          entitlements: EntitlementsService(),
-          store: store(),
-          fontResolver: testFontResolver,
-        ),
-      ),
+  Future<void> pump(WidgetTester tester, {double height = 844}) async {
+    final cache = useCacheDir();
+    useScreen(tester, Size(390, height));
+    await pumpHome(
+      tester,
+      CollectionServer(collection).store(cache),
+      ready: 'multi',
     );
     await pumpUntil(
       tester,
-      () => tester.any(cardOf('tpl_multi')),
-      reason: 'the template grid never loaded',
+      () => tester.any(inCard('multi', find.byType(PageView))),
+      reason: 'the multi-slide cover never grew its carousel',
     );
   }
 
-  testWidgets('a multi-panel card swipes through its panels', (tester) async {
-    await tester.runAsync(() async {
-      await pumpGallery(tester);
+  ScrollPosition pageOf(WidgetTester tester, String id) => tester
+      .state<ScrollableState>(inCard(id, find.byType(Scrollable)))
+      .position;
 
-      // The carousel appears once the cached template resolves.
-      final pageView = find.descendant(
-        of: cardOf('tpl_multi'),
-        matching: find.byType(PageView),
-      );
-      await pumpUntil(
-        tester,
-        () => tester.any(pageView),
-        reason: 'the multi-panel card never grew its carousel',
-      );
+  ScrollPosition homeOf(WidgetTester tester) => tester
+      .state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      )
+      .position;
 
-      final scrollable = find.descendant(
-        of: cardOf('tpl_multi'),
-        matching: find.byType(Scrollable),
-      );
-      ScrollPosition position() =>
-          tester.state<ScrollableState>(scrollable).position;
-      expect(position().pixels, 0);
+  int activeTick(WidgetTester tester, String id) =>
+      tester.widget<Ticks>(inCard(id, find.byType(Ticks))).active;
 
-      // Swipe sideways (with velocity — a slow half-hearted drag snaps
-      // back): the card advances to the second panel.
-      await tester.fling(pageView, const Offset(-200, 0), 1000);
-      await pumpUntil(
-        tester,
-        () => position().pixels > 0 && !position().isScrollingNotifier.value,
-        reason: 'the swipe never advanced the card to the next panel',
-      );
-    });
-  });
-
-  testWidgets('a single-panel card renders live, without a carousel', (
+  testWidgets('a block cover swipes through its slides, ticks following', (
     tester,
   ) async {
     await tester.runAsync(() async {
-      await pumpGallery(tester);
+      await pump(tester, height: 1400);
+      expect(activeTick(tester, 'multi'), 0);
 
+      await tester.fling(
+        inCard('multi', find.byType(PageView)),
+        const Offset(-120, 0),
+        1000,
+      );
+      await settle(tester);
+
+      expect(pageOf(tester, 'multi').pixels, 170);
+      expect(activeTick(tester, 'multi'), 1);
+      expect(homeOf(tester).pixels, 0, reason: 'the page must not move');
+    });
+  });
+
+  testWidgets('dragging a cover vertically scrolls the home', (tester) async {
+    await tester.runAsync(() async {
+      await pump(tester);
+      await tester.drag(
+        inCard('featured', find.byType(PageView)),
+        const Offset(0, -300),
+      );
+      await settle(tester);
+      final afterFeatured = homeOf(tester).pixels;
+      expect(afterFeatured, greaterThan(200));
+
+      await tester.drag(
+        inCard('multi', find.byType(PageView)),
+        const Offset(0, -150),
+        warnIfMissed: false,
+      );
+      await settle(tester);
+      expect(homeOf(tester).pixels, greaterThan(afterFeatured));
+      expect(pageOf(tester, 'multi').pixels, 0);
+    });
+  });
+
+  testWidgets('a single-slide cover renders live, without a carousel', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await pump(tester, height: 1400);
       // It renders the real document, like the preview does — the stored
-      // thumbnail is saved at 240px and a card asks for about twice that, so
-      // pinning it here is what made the home look soft next to the preview.
-      final live = find.descendant(
-        of: cardOf('tpl_single'),
-        matching: find.byType(SlideView),
-      );
+      // thumbnail is saved at 240px and a cover asks for about twice that.
+      expect(inCard('single', find.byType(SlideView)), findsOneWidget);
+      // But no carousel: a PageView here could never scroll.
+      expect(inCard('single', find.byType(PageView)), findsNothing);
+      expect(inCard('single', find.byType(Ticks)), findsNothing);
+    });
+  });
+
+  testWidgets('ticks of a long carousel stay within the cover', (tester) async {
+    await tester.runAsync(() async {
+      await pump(tester, height: 2600);
       await pumpUntil(
         tester,
-        () => tester.any(live),
-        reason: 'the single-panel card never rendered its canvas',
+        () => tester.any(inCard('long', find.byType(Ticks))),
+        reason: 'the long carousel never loaded',
       );
-
-      // But no carousel: one panel has nothing to swipe, and a PageView here
-      // would be a viewport that can never scroll.
+      // An overflow would also have failed the test on its own.
       expect(
-        find.descendant(
-          of: cardOf('tpl_single'),
-          matching: find.byType(PageView),
-        ),
-        findsNothing,
+        tester.getSize(inCard('long', find.byType(Ticks))).width,
+        lessThanOrEqualTo(170),
       );
     });
   });
 
-  testWidgets('tapping a carousel card still opens the preview', (
+  testWidgets('tapping a carousel cover opens the preview it pairs with', (
     tester,
   ) async {
     await tester.runAsync(() async {
-      await pumpGallery(tester);
-      await pumpUntil(
-        tester,
-        () => tester.any(
-          find.descendant(of: cardOf('tpl_multi'), matching: find.byType(PageView)),
-        ),
-        reason: 'the multi-panel card never grew its carousel',
-      );
-
+      await pump(tester, height: 1400);
       // The tap lands on the carousel area, not the label: the PageView must
       // not swallow it.
       await tester.tap(
-        find.descendant(of: cardOf('tpl_multi'), matching: find.byType(PageView)),
+        inCard('multi', find.byType(PageView)),
         warnIfMissed: false,
       );
-      await pumpUntil(
-        tester,
-        () => tester.any(find.byType(TemplatePreviewScreen)),
-        reason: 'tapping the card never opened the preview',
-      );
+      await pumpUntilPreviewed(tester, 'multi');
     });
   });
 }

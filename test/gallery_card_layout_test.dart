@@ -1,20 +1,16 @@
-import 'dart:io';
-
-import 'package:collageapp/src/api/entitlements.dart';
-import 'package:collageapp/src/api/template_api.dart';
-import 'package:collageapp/src/api/template_store.dart';
+import 'package:collageapp/src/screens/catalog_screen.dart';
 import 'package:collageapp/src/screens/gallery_screen.dart';
+import 'package:collageapp/src/widgets/category_block.dart';
+import 'package:collageapp/src/widgets/category_index.dart';
+import 'package:collageapp/src/widgets/collection_chrome.dart';
+import 'package:collageapp/src/widgets/layer_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
-TextStyle testFontResolver(String family, TextStyle base) => base;
+import 'gallery_support.dart';
 
-/// Home cards are cut to their template's own aspect and the artwork fills
-/// them edge to edge — no letterbox, no caption bar, no neighbouring slide
-/// peeking past the border. The grid is therefore ragged, and these tests
-/// assert the geometry that makes that true.
+/// Discover's geometry: the featured strip, then one block per category with
+/// a pair of covers cut to their template's own aspect, or a single one.
 void main() {
   group('aspectRatioOf', () {
     test('reads the named presets the index publishes', () {
@@ -37,156 +33,273 @@ void main() {
     });
   });
 
-  group('grid', () {
-    late Directory tmp;
+  // Pair (4:5 + 9:16, a horizontal between them), horizontal alone, square
+  // alone; the featured one belongs to Editorial.
+  final collection = [
+    tpl('featured'),
+    tpl('post', name: 'A name long enough to need a second line'),
+    tpl('skipped', aspect: '16:9'),
+    tpl('story', aspect: '9:16', premium: true),
+    tpl('wide', aspect: '16:9', category: 'Lifestyle'),
+    tpl('wide2', category: 'Lifestyle'),
+    tpl('square', aspect: '1:1', category: null),
+  ];
 
-    setUp(() async {
-      tmp = await Directory.systemTemp.createTemp('gallery_card_layout_test');
+  testWidgets('blocks: sizes, alignment and order on a 390pt phone', (
+    tester,
+  ) async {
+    final cache = useCacheDir();
+    await tester.runAsync(() async {
+      // Tall enough to lay out every (lazily built) block.
+      useScreen(tester, const Size(390, 2600));
+      await pumpHome(
+        tester,
+        CollectionServer(collection).store(cache),
+        ready: 'square',
+      );
+
+      final post = tester.getRect(coverOf('post'));
+      final story = tester.getRect(coverOf('story'));
+      expect(post.size, const Size(170, 212.5));
+      expect(story.width, 170);
+      expect(story.height, closeTo(170 * 16 / 9, .01));
+      expect((post.left, story.right), (20, 370));
+      // Bottoms aligned, so the captions line up though one name wraps.
+      expect(post.bottom, closeTo(story.bottom, .01));
+      expect(
+        tester.getTopLeft(inCard('post', find.text('4:5 · 1 SLIDE'))).dy,
+        closeTo(
+          tester.getTopLeft(inCard('story', find.text('9:16 · 1 SLIDE'))).dy,
+          .01,
+        ),
+      );
+      // The caption's rule runs the cover's width.
+      expect(
+        tester.getSize(inCard('post', find.byType(Hairline))),
+        const Size(170, 1),
+      );
+      expect(cardOf('skipped'), findsNothing);
+
+      final wide = tester.getRect(coverOf('wide'));
+      expect((wide.left, wide.width), (20, 350));
+      expect(wide.height, closeTo(350 * 9 / 16, .01));
+      expect(cardOf('wide2'), findsNothing);
+
+      expect(
+        tester.getRect(coverOf('square')),
+        isA<Rect>()
+            .having((r) => r.size, 'size', const Size(250, 250))
+            .having((r) => r.center.dx, 'centre', 195),
+      );
+
+      // The featured template isn't repeated in its own block.
+      expect(cardOf('featured'), findsOneWidget);
+      expect(
+        [
+          for (final b in tester.widgetList<CategoryBlock>(
+            find.byType(CategoryBlock),
+          ))
+            (b.block.category, b.block.count),
+        ],
+        [('Editorial', 4), ('Lifestyle', 2), ('More', 1)],
+      );
+      expect(find.text('4 templates'), findsOneWidget);
+      expect(find.text('1 template'), findsOneWidget);
+      // The category index moved to "See all".
+      expect(find.text('All'), findsNothing);
     });
+  });
 
-    tearDown(() async {
-      for (var attempt = 0; ; attempt++) {
-        try {
-          await tmp.delete(recursive: true);
-          return;
-        } on FileSystemException {
-          if (attempt >= 4) rethrow;
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
+  testWidgets('cover widths are whole device pixels', (tester) async {
+    final cache = useCacheDir();
+    await tester.runAsync(() async {
+      const dpr = 2.625;
+      useScreen(tester, const Size(411.5, 2600), dpr: dpr);
+      await pumpHome(
+        tester,
+        CollectionServer(collection).store(cache),
+        ready: 'square',
+      );
+      for (final id in ['post', 'story', 'wide', 'square']) {
+        final pixels = tester.getSize(coverOf(id)).width * dpr;
+        expect(pixels, closeTo(pixels.roundToDouble(), 1e-6), reason: id);
       }
+      // The pair grows with the screen.
+      expect(tester.getSize(coverOf('post')).width, greaterThan(180));
     });
+  });
 
-    // Three formats side by side, so a single uniform tile size cannot
-    // satisfy all of them.
-    const indexBody =
-        '[{"id":"s1","name":"S1","schemaVersion":2,"aspectRatio":"story",'
-        '"category":null,"premium":false,"thumbnailDataUrl":null},'
-        '{"id":"p1","name":"P1","schemaVersion":2,"aspectRatio":"post",'
-        '"category":null,"premium":true,"thumbnailDataUrl":null},'
-        '{"id":"q1","name":"Q1","schemaVersion":2,"aspectRatio":"square",'
-        '"category":null,"premium":false,"thumbnailDataUrl":null}]';
+  testWidgets('"See all" opens the category, "Browse all" everything', (
+    tester,
+  ) async {
+    final cache = useCacheDir();
+    await tester.runAsync(() async {
+      useScreen(tester, const Size(390, 2600));
+      await pumpHome(
+        tester,
+        CollectionServer(collection).store(cache),
+        ready: 'square',
+      );
 
-    String template(String id, int w, int h) =>
-        '{"template":{"id":"$id","schemaVersion":2,"version":1,"name":"$id",'
-        '"aspectRatio":"story","canvas":{"width":$w,"height":$h},'
-        '"panels":[{"id":"p","backgroundColor":"#FFFFFF","layers":[]}]}}';
+      final links = find.text('See all →');
+      expect(links, findsNWidgets(3));
+      final target = find.ancestor(
+        of: links.at(1),
+        matching: find.byType(GestureDetector),
+      );
+      expect(tester.getSize(target.first).height, greaterThanOrEqualTo(44));
 
-    TemplateStore store() => TemplateStore(
-      api: TemplateApi(
-        client: MockClient((req) async {
-          final path = req.url.path;
-          if (path == '/api/templates') return http.Response(indexBody, 200);
-          if (path == '/api/assets') return http.Response('[]', 200);
-          final dims = switch (path.split('/').last) {
-            'p1' => (1080, 1350),
-            'q1' => (1080, 1080),
-            _ => (1080, 1920),
-          };
-          return http.Response(template('x', dims.$1, dims.$2), 200);
-        }),
-      ),
-      cacheDirOverride: tmp,
-    );
-
-    /// Same real-IO pattern as the other gallery tests: the store reads and
-    /// writes its cache with dart:io, so these run in runAsync and poll.
-    Future<void> pumpUntil(
-      WidgetTester tester,
-      bool Function() done, {
-      required String reason,
-    }) async {
-      for (var i = 0; i < 500 && !done(); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(done(), isTrue, reason: reason);
-    }
-
-    Finder cardOf(String id) => find.byKey(ValueKey('template-card-$id'));
-    Finder coverOf(String id) => find.byKey(ValueKey('template-cover-$id'));
-
-    testWidgets('each cover is cut to its own template aspect', (tester) async {
-      await tester.runAsync(() async {
-        // Tall enough that the whole (lazily built) collection is laid out.
-        tester.view.physicalSize = const Size(800, 3000);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.reset);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: GalleryScreen(
-              entitlements: EntitlementsService(),
-              store: store(),
-              fontResolver: testFontResolver,
-            ),
-          ),
-        );
+      Future<void> open(Finder link) async {
+        await tester.tap(link);
         await pumpUntil(
           tester,
-          () => tester.any(cardOf('q1')),
-          reason: 'the collection never loaded',
+          () => tester.any(find.byType(CatalogScreen)),
+          reason: '"See all" never opened',
         );
+        await settle(tester);
+      }
 
-        // Let the staggered entrance finish — mid-flight every row carries
-        // its own slide offset and the geometry below would measure that.
-        for (var i = 0; i < 20; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
+      Future<void> back() async {
+        await tester.tap(find.byType(BackButton));
+        await settle(tester);
+        expect(find.byType(CatalogScreen), findsNothing);
+      }
 
-        final story = tester.getRect(coverOf('s1'));
-        final post = tester.getRect(coverOf('p1'));
-        final square = tester.getRect(coverOf('q1'));
-        // The shape IS the format.
-        expect(story.width / story.height, closeTo(9 / 16, 0.01));
-        expect(post.width / post.height, closeTo(4 / 5, 0.01));
-        expect(square.width / square.height, closeTo(1.0, 0.01));
+      CategoryIndexDelegate index() =>
+          tester
+                  .widget<SliverPersistentHeader>(
+                    find.byType(SliverPersistentHeader),
+                  )
+                  .delegate
+              as CategoryIndexDelegate;
 
-        // Rhythm, not a grid: on a 6-column grid (20pt margins, 10 gutter)
-        // the first collection folio spans four columns with its caption in
-        // the other two; the next one sits centred on four columns.
-        const content = 800 - 40.0;
-        const col = (content - 50) / 6;
-        const four = 4 * col + 30;
-        expect(post.width, closeTo(four, 0.5));
-        expect(post.left, closeTo(20, 0.5));
-        expect(square.width, closeTo(four, 0.5));
-        expect(square.left, closeTo(20 + (content - four) / 2, 0.5));
-        // Featured first, then the collection in index order, top to bottom.
-        expect(story.bottom, lessThan(post.top));
-        expect(post.bottom, lessThan(square.top));
-      });
+      await open(links.at(1));
+      expect(index().active, 'Lifestyle');
+      expect(cardOf('wide2'), findsOneWidget);
+      expect(cardOf('post'), findsNothing);
+      await back();
+
+      // Templates without a category can be browsed too.
+      await open(links.at(2));
+      expect(index().active, 'More');
+      expect(cardOf('square'), findsOneWidget);
+      expect(cardOf('wide'), findsNothing);
+      await back();
+
+      await open(find.text('Browse all'));
+      expect(index().active, isNull);
+      expect(find.text('Templates'), findsOneWidget);
+      // The complete list, featured template included.
+      for (final t in collection) {
+        expect(cardOf(t.id), findsOneWidget, reason: t.id);
+      }
     });
+  });
 
-    testWidgets('the premium card carries a PRO badge, the free ones do not', (
-      tester,
-    ) async {
-      await tester.runAsync(() async {
-        tester.view.physicalSize = const Size(800, 1400);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.reset);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: GalleryScreen(
-              entitlements: EntitlementsService(),
-              store: store(),
-              fontResolver: testFontResolver,
-            ),
-          ),
-        );
-        await pumpUntil(
-          tester,
-          () => tester.any(cardOf('p1')),
-          reason: 'the template grid never loaded',
-        );
+  testWidgets('PRO marks sit on premium covers and leave with a purchase', (
+    tester,
+  ) async {
+    final cache = useCacheDir();
+    await tester.runAsync(() async {
+      useScreen(tester, const Size(390, 2600));
+      final entitlements = await pumpHome(
+        tester,
+        CollectionServer(collection).store(cache),
+        ready: 'square',
+      );
+      expect(inCard('story', find.text('PRO')), findsOneWidget);
+      expect(find.text('PRO'), findsOneWidget);
 
-        expect(
-          find.descendant(of: cardOf('p1'), matching: find.text('PRO')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: cardOf('s1'), matching: find.text('PRO')),
-          findsNothing,
-        );
-      });
+      entitlements.isPro.value = true;
+      await settle(tester);
+      expect(find.text('PRO'), findsNothing);
+    });
+  });
+
+  testWidgets('skeleton while loading, then offline from the saved copy', (
+    tester,
+  ) async {
+    final cache = useCacheDir();
+    final server = CollectionServer(collection);
+    await tester.runAsync(() async {
+      useScreen(tester, const Size(390, 2600));
+      final store = server.store(cache);
+      server.indexGate = Future<void>.delayed(
+        const Duration(milliseconds: 300),
+      );
+      await pumpHome(tester, store);
+      expect(find.byType(Breathing), findsOneWidget);
+      // Two block ghosts, each a 4:5 and a 9:16 at half width.
+      final ghosts = find.descendant(
+        of: find.byType(Breathing),
+        matching: find.byType(Container),
+      );
+      final sizes = [for (final e in ghosts.evaluate()) e.size!];
+      expect(sizes.where((s) => s == const Size(170, 212.5)), hasLength(2));
+      expect(
+        sizes.where((s) => s.width == 170 && s.height > 302 && s.height < 303),
+        hasLength(2),
+      );
+
+      await pumpUntil(
+        tester,
+        () => tester.any(cardOf('post')),
+        reason: 'the blocks never replaced the skeleton',
+      );
+      expect(find.byType(Breathing), findsNothing);
+      expect(find.byType(OfflineNote), findsNothing);
+
+      // Online until every template is saved; then the network goes.
+      await settle(tester);
+      server.offline = true;
+      await pullToRefresh(tester);
+      await pumpUntil(
+        tester,
+        () => tester.any(find.byType(OfflineNote)),
+        reason: 'pulling down never reloaded the home',
+      );
+      expect(cardOf('post'), findsOneWidget);
+    });
+  });
+
+  testWidgets('the skeleton stands still under reduced motion', (tester) async {
+    final cache = useCacheDir();
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.runAsync(() async {
+      final server = CollectionServer(collection)
+        ..indexGate = Future<void>.delayed(const Duration(seconds: 1));
+      await pumpHome(tester, server.store(cache));
+      await tester.pump();
+      expect(find.byType(Breathing), findsOneWidget);
+      expect(tester.hasRunningAnimations, isFalse);
+      await pumpUntil(
+        tester,
+        () => !tester.any(find.byType(Breathing)),
+        reason: 'the index never loaded',
+      );
+    });
+  });
+
+  testWidgets('out of reach without a saved copy, and retry', (tester) async {
+    final cache = useCacheDir();
+    final server = CollectionServer(collection)..offline = true;
+    await tester.runAsync(() async {
+      useScreen(tester, const Size(390, 2600));
+      await pumpHome(tester, server.store(cache));
+      await pumpUntil(
+        tester,
+        () => tester.any(find.byType(OutOfReach)),
+        reason: 'the error state never showed',
+      );
+      server.offline = false;
+      await tester.tap(find.text('Try again'));
+      await pumpUntil(
+        tester,
+        () => tester.any(cardOf('post')),
+        reason: 'retrying never brought the collection back',
+      );
     });
   });
 }

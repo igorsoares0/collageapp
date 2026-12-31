@@ -58,6 +58,10 @@ String formatNameOf(String value) => switch (ratioLabelOf(value)) {
 /// "5 slides" / "1 slide".
 String slidesLabel(int count) => count == 1 ? '1 slide' : '$count slides';
 
+/// "12 templates" / "1 template".
+String templatesLabel(int count) =>
+    count == 1 ? '1 template' : '$count templates';
+
 /// "4:5 · 5 slides" — or just the ratio while the count is unknown.
 String metaLabel(String aspect, int? slides) => slides == null
     ? ratioLabelOf(aspect)
