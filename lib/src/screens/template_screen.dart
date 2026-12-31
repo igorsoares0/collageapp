@@ -902,7 +902,7 @@ class _TemplateScreenState extends State<TemplateScreen>
       rows: preset.rows,
       colFractions: List.filled(preset.cols, 1),
       rowFractions: List.filled(preset.rows, 1),
-      gutter: 24,
+      gutter: 0,
       cornerRadius: 0,
       gutterColor: null,
       cells: [

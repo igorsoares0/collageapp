@@ -857,6 +857,17 @@ Rect cellRect(
   return Rect.fromLTWH(x, y, w, h);
 }
 
+/// How far [cell]'s photo runs under its right and bottom neighbours when a
+/// grid has no gutter: [amount] on interior edges, nothing on the outer ones.
+///
+/// Two photos that merely touch leave a hairline of background between them
+/// whenever the shared edge falls inside a pixel, on screen and in the export:
+/// each one covers only part of that pixel.
+Offset cellOverlap(GridLayer grid, GridCell cell, double amount) => Offset(
+  cell.col + math.max(1, cell.colSpan) < grid.cols ? amount : 0,
+  cell.row + math.max(1, cell.rowSpan) < grid.rows ? amount : 0,
+);
+
 double _sum(List<double> xs) => xs.fold(0.0, (a, b) => a + b);
 double _sumRange(List<double> xs, int start, int end) {
   var total = 0.0;

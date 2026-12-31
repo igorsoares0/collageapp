@@ -2759,6 +2759,9 @@ class _GridSlotState extends State<_GridSlot> {
                   child: _GridCell(
                     slotId: cell.slotId,
                     radius: cell.borderRadius ?? corner,
+                    overlap: gutter == 0 && (cell.borderRadius ?? corner) == 0
+                        ? cellOverlap(grid, cell, _kGridCellOverlap)
+                        : Offset.zero,
                     // The user's photo wins; the designer's sample only fills
                     // in where the canvas opted in (the preview).
                     image:
@@ -2906,6 +2909,10 @@ class _GridSlotState extends State<_GridSlot> {
   }
 }
 
+/// How far flush photos overlap (template px; see [cellOverlap]): at least one
+/// device pixel down to the size of a cover on the home.
+const double _kGridCellOverlap = 3.0;
+
 /// Thickness of a grid divider's draggable strip (template px, straddling the
 /// boundary). Wider than the gutter on purpose: the strip is the divider's
 /// whole touch target, so it borrows a margin from each neighboring cell.
@@ -2983,6 +2990,10 @@ class _GridDivider extends StatelessWidget {
 class _GridCell extends StatelessWidget {
   final String slotId;
   final double radius;
+
+  /// How far the photo runs past the right and bottom edges, under the
+  /// neighbouring cells. The cell itself, its border and its touch area don't.
+  final Offset overlap;
   final ImageProvider? image;
   final bool selected;
   final bool interactive;
@@ -2992,6 +3003,7 @@ class _GridCell extends StatelessWidget {
   const _GridCell({
     required this.slotId,
     required this.radius,
+    this.overlap = Offset.zero,
     required this.image,
     required this.selected,
     required this.interactive,
@@ -3017,26 +3029,34 @@ class _GridCell extends StatelessWidget {
   // when NOTHING below it is hit. The pick icon stays a real (opaque) target,
   // so it — and only it — absorbs the touch.
   Widget _filled(VoidCallback? pick) {
+    final corners = BorderRadius.circular(radius);
     return Stack(
       fit: StackFit.expand,
+      clipBehavior: Clip.none,
       children: [
-        IgnorePointer(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(radius),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Image(image: image!, fit: BoxFit.cover),
-                if (selected)
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white, width: 3),
-                    ),
-                  ),
-              ],
+        Positioned(
+          left: 0,
+          top: 0,
+          right: -overlap.dx,
+          bottom: -overlap.dy,
+          child: IgnorePointer(
+            child: ClipRRect(
+              borderRadius: corners,
+              child: Image(image: image!, fit: BoxFit.cover),
             ),
           ),
         ),
+        if (selected)
+          IgnorePointer(
+            child: ClipRRect(
+              borderRadius: corners,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white, width: 3),
+                ),
+              ),
+            ),
+          ),
         // Replace overlay (only when selected).
         if (selected && pick != null)
           Center(

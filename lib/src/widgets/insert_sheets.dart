@@ -258,7 +258,7 @@ class _FilledLayoutThumb extends StatelessWidget {
           rows: preset.rows,
           colFractions: List.filled(preset.cols, 1),
           rowFractions: List.filled(preset.rows, 1),
-          gutter: 3,
+          gutter: 0,
           cornerRadius: 0,
           gutterColor: null,
           cells: [
@@ -276,7 +276,9 @@ class _FilledLayoutThumb extends StatelessWidget {
           children: [
             for (final (i, cell) in grid.cells.indexed)
               Positioned.fromRect(
-                rect: cellRect(grid, cell),
+                rect:
+                    cellRect(grid, cell).topLeft &
+                    (cellRect(grid, cell).size + cellOverlap(grid, cell, 1)),
                 child: ClipRRect(
                   borderRadius: BorderRadius.zero,
                   child: Image(
@@ -292,8 +294,9 @@ class _FilledLayoutThumb extends StatelessWidget {
   }
 }
 
-/// Paints a preset's cells with the same [cellRect] math the canvas uses, so
-/// the thumbnail is a faithful miniature of what gets inserted.
+/// Paints a preset's cells with the same [cellRect] math the canvas uses. The
+/// gutter is this icon's own: without it the flat cells would read as one
+/// block, while the grid itself is inserted without any.
 class _GridThumbPainter extends CustomPainter {
   final GridPreset preset;
   final Color cellFill;
